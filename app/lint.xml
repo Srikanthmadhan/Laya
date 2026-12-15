@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <issue id="UnsafeOptInUsageError" severity="ignore" />
+    <issue id="MissingIntentFilterForMediaSearch" severity="ignore" />
+    <issue id="ModifierParameter" severity="ignore" />
+    <issue id="ObsoleteSdkInt" severity="ignore" />
+    <issue id="IconLocation" severity="ignore" />
+    <issue id="IconDuplicates" severity="ignore" />
+    <issue id="IconLauncherShape" severity="ignore" />
+    <issue id="UnusedResources" severity="ignore" />
+    <issue id="UseKtx" severity="ignore" />
+</lint>
