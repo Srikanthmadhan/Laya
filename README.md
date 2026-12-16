@@ -1,72 +1,275 @@
-# Laya
+<div align="center">
 
-Laya is an offline-first Android music player with a monochrome Jetpack Compose interface. It indexes device audio through MediaStore and plays it through a Media3 media session. The Online tab adds search, discovery, playlists and autoplay over the internet.
+# L A Y A
+
+### Your music. Your library. Your rhythm.
+
+**An offline-first Android music player with online streaming, intelligent playlist migration, personalized listening insights and fine-grained audio controls.**
+
+[![Android](https://img.shields.io/badge/Android-8.0%2B-242424?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com/)
+[![Kotlin](https://img.shields.io/badge/Kotlin-Native-242424?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+[![Compose](https://img.shields.io/badge/Jetpack-Compose-242424?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
+[![Media3](https://img.shields.io/badge/Media3-ExoPlayer-242424?style=for-the-badge)](https://developer.android.com/media/media3)
+
+[**Download APK**](https://github.com/Srikanthmadhan/Laya/releases) · [**Features**](#features) · [**Playlist migration**](#playlist-migration) · [**Architecture**](#architecture) · [**Build from source**](#build-from-source)
+
+</div>
+
+---
+
+## Overview
+
+Laya brings local music and internet-based music discovery into a single native Android application. Built with Kotlin, Jetpack Compose and Media3, it combines a minimal, artwork-led interface with persistent playback, audio effects, playlist management and data-driven insights.
+
+The offline library is independent of the online catalogue. Laya's online player resolves authorized media on demand, directly from the device, without requiring a desktop application, manually configured server or LAN connection.
+
+| **Offline-first** | **Online discovery** | **Playlist migration** |
+| :--- | :--- | :--- |
+| Browse and play music stored on your device, even without internet. | Search, discover and stream available recordings through the integrated catalogue. | Bring existing playlists into Laya using exported metadata files. |
+| **Audio control** | **Listening insights** | **Native Android** |
+| Tune playback using equalization, bass boost, loudness and visualization. | Explore listening activity, artist diversity and playlist composition. | Compose UI, background media service, persistent state and system media controls. |
 
 ## Features
 
-- Device library browsing by song, artist, album and folder, with local search, favourites and playlists.
-- Background playback, a persistent queue, shuffle, repeat, Play Next and autoplay. Room checkpoints restore the queue and a recent playback position after reopening.
-- User-imported TXT and LRC lyrics with line and enhanced word timing, a manual offset and lyrics search.
-- Audio-session equalizer, bass boost, loudness and visualization controls on supported devices. The visualizer requires Android audio recording permission.
-- Listening history and insights built from actual playback events. Local and online listening use separate reporting.
-- JSON export and restore for device playlists, favourites, imported lyrics and song bookmarks. Import favourites after the device library has indexed the matching tracks.
+### 01 / Offline music library
 
-## Architecture
+- Automatic audio indexing with Android MediaStore.
+- Browse by songs, albums, artists and folders; search the local library.
+- Favourites, user-created playlists and smart collections.
+- Album artwork, track metadata and song bookmarks.
+- Independent local playback without an internet connection.
+- JSON backup and restore for local playlists, favourites, imported lyrics and bookmarks.
 
-Kotlin, Compose and Material 3 provide the UI. Hilt wires ViewModels, repositories and the Media3 service. Room stores the indexed library and user relationships, while DataStore stores preferences. OkHttp handles the normal streaming integration, Coil loads artwork, and WorkManager runs downloads.
+### 02 / Online music & discovery
+
+- Dedicated online experience, separate from the local library.
+- Online search, discovery, artist and album browsing, favourites and listening history.
+- On-demand resolution of authorized audio URLs and incremental HTTP streaming.
+- Related-track discovery and autoplay using the existing catalogue.
+- Stable recording identifiers, bounded in-memory caches and signed-URL refresh handling.
+- No manual IP configuration, server pairing, local proxy or external Python process.
+
+### 03 / Playback experience
+
+| Playback | System integration |
+| :--- | :--- |
+| Play, pause, seek and skip | Background media service |
+| Shuffle and repeat | Notification media controls |
+| Play Next and persistent queue | Lock-screen playback controls |
+| Queue management and autoplay | Android MediaSession integration |
+| Queue and recent-position restoration | Mini-player and full-screen player |
+
+Playback is powered by a service-owned Media3 ExoPlayer. Local and online tracks use the same established media playback infrastructure while retaining their respective library boundaries.
+
+### 04 / Audio & lyrics
+
+- Audio-session equalizer, bass boost and loudness controls on supported hardware.
+- Audio visualization, subject to device support and required permissions.
+- User-imported TXT and LRC lyrics.
+- Line-synchronized and enhanced word-timed lyrics where the imported file provides timing.
+- Manual lyrics timing offset and lyrics search.
+
+### 05 / Playlists & smart collections
+
+- Create, rename, edit and organize playlists.
+- Add tracks, reorder entries and manage artwork or descriptions.
+- Online and offline playlist management.
+- Smart collections such as most replayed, played to the end and recently played mixes.
+- Playlist export to CSV, JSON and TXT.
+- Playlist-specific analytics and import coverage.
+
+## Playlist migration
+
+**Bring your playlists, not your streaming credentials.** Laya imports track metadata from files, identifies equivalent recordings in its own catalogue and creates a native Laya playlist. The original source playlist remains unchanged.
+
+| Format | Intended use |
+| :--- | :--- |
+| **CSV** | Exportify exports and generic playlist spreadsheets |
+| **JSON** | Spotify account playlist exports and generic structured playlists |
+| **ZIP** | Archives containing multiple supported playlist files |
+| **TXT** | Plain-text song lists |
+
+### Import in four steps
+
+1. Export a Spotify playlist using [Exportify](https://exportify.app/) or obtain a supported playlist file.
+2. Open **Online → Library → Playlists → Add playlist → Import playlist** in Laya.
+3. Select the file, preview its contents and choose a playlist name.
+4. Import the matched recordings; review or retry unresolved entries as needed.
+
+### Intelligent recording matching
+
+Laya combines metadata normalization and deterministic record linkage to distinguish specific recordings rather than relying on song titles alone.
+
+| Matching signal | Weight |
+| :--- | ---: |
+| Track title | 35% |
+| Credited artists | 25% |
+| Duration | 20% |
+| Album | 10% |
+| Recording version | 5% |
+| Release-year compatibility | 5% |
+
+The matcher uses ISRC where available, Unicode normalization, Jaro–Winkler similarity, Levenshtein distance, token overlap and artist-set comparison. Strong identifier matches can take priority over fuzzy scoring. The highest-scoring eligible candidate is selected automatically, with stable first-result ordering for equal scores. Low-confidence or conflicting recordings are retained for review rather than silently replaced.
+
+- Original playlist order and intentional duplicate entries are preserved.
+- Unresolved entries remain available for review.
+- Imported metadata is separate from playable catalogue identifiers.
+- Spotify preview URLs are not used as playback sources.
+- Match scores are heuristic rankings, not measured accuracy probabilities.
 
 ```mermaid
 flowchart LR
-    UI["Compose screens"] --> VM["ViewModels"]
-    VM --> Repositories["Library, lyrics and insights repositories"]
-    MS["Android MediaStore"] --> Repositories
-    Repositories <--> Room["Shared Room database"]
-    VM <--> Prefs["DataStore preferences"]
-    VM --> Controller["Media3 controller"]
-    Controller <--> Service["Media3 library service"]
-    Queue["Serialized queue engine"] <--> Service
-    Queue --> Room
-    Service --> Player["Service-owned ExoPlayer"]
-    Player --> Meter["Playback meters"]
-    Meter --> Room
-    VM --> Online["Online catalogue and resolver"]
-    Player --> Online
-    Online --> Provider["Catalogue and authorized audio"]
+    A[CSV / JSON / ZIP / TXT] --> B[Parse and normalize]
+    B --> C[Catalogue search]
+    C --> D[Recording matching]
+    D -->|Eligible match| E[Native playlist]
+    D -->|Uncertain or unavailable| F[Review unmatched]
+    F --> E
+    E --> G[Existing playback engine]
+    E --> H[Playlist Insights]
 ```
 
-## Playlist migration and insights
+## Listening & playlist insights
 
-Open **Online → Library → Playlists → Add playlist → Import playlist**. Choose an Exportify CSV, generic CSV or JSON, Spotify playlist JSON, TXT song list, or ZIP archive. Preview and rename the playlist before import. Laya uses the online catalogue to match recordings and preserves the original playlist order and duplicate entries. Use **Review unmatched** to resolve entries the catalogue could not match.
+Laya turns available track metadata and recorded playback events into useful statistics. Online and local listening reports remain separate.
 
-Open **Playlist insights** from an online playlist to explore artists, albums, release decades, playlist additions and listening activity. Online and offline playlists can export to CSV, JSON or TXT.
+| **Music composition** | **Listening behaviour** |
+| :--- | :--- |
+| Track count, unique recordings and duplicates | Listening activity from recorded playback events |
+| Known duration, average, median and duration distribution | Frequently played tracks and artists |
+| Credited artists and top albums | Listening history and playback-based collections |
+| Artist diversity and concentration | Playlist-specific activity when attribution is available |
+| Album release years and decades | Progress and completion metrics where supported |
+| Playlist addition timeline and import coverage | Separate online and offline reports |
 
-## Install
+Artist diversity uses Shannon entropy and normalized concentration measures. Collaborative recordings can contribute fractional artist credit. Missing metadata is treated as unknown; source popularity, release dates and playlist addition timestamps must not be confused with actual listening activity.
 
-Download the debug APK from [GitHub Releases](https://github.com/Srikanthmadhan/Laya/releases). Open it on an Android device running Android 8.0 or later.
+Imported playlists may contain more source entries than playable recordings. Insights distinguish the original collection, matched entries and known duration from actual playback availability.
+
+## Design philosophy
+
+- **Artwork first:** music and its associated artwork are the focus of the library.
+- **Minimal visual language:** monochrome surfaces, clear typography and restrained accents.
+- **Native interactions:** familiar Android navigation, system file selection and media controls.
+- **Independent modules:** playlist migration and insights consume existing catalogue and library interfaces without introducing a second playback engine.
+
+The current interface is designed for Android phones and tablets. The playlist experience continues to be refined, including artwork-led library presentation and clearer visual analytics.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    UI[Jetpack Compose UI] --> VM[Hilt ViewModels]
+    VM --> LOCAL[Local library and playlists]
+    VM --> ONLINE[Online catalogue and resolver]
+    VM --> MIG[Playlist migration and insights]
+    MS[Android MediaStore] --> LOCAL
+    LOCAL <--> DB[(Room database)]
+    VM <--> PREF[DataStore preferences]
+    MIG --> ONLINE
+    MIG --> ONLINEPLAYLIST[Online playlist repository]
+    MIG --> STATS[Metadata and listening statistics]
+    VM --> CTRL[Media3 controller]
+    CTRL <--> SERVICE[Media3 library service]
+    SERVICE --> PLAYER[ExoPlayer]
+    SERVICE <--> QUEUE[Persistent queue]
+    QUEUE --> DB
+    PLAYER --> ONLINE
+    ONLINE --> PROVIDER[Authorized catalogue and audio]
+    PLAYER --> EVENTS[Playback event recording]
+    EVENTS --> DB
+    DB --> STATS
+```
+
+### Technology stack
+
+| Layer | Technology |
+| :--- | :--- |
+| Language | Kotlin |
+| UI | Jetpack Compose, Material 3 |
+| Playback | AndroidX Media3, ExoPlayer, MediaSession |
+| Dependency injection | Hilt |
+| Local music indexing | Android MediaStore |
+| Persistence | Room, DataStore |
+| Networking | OkHttp, HTTPS, HTTP Range requests |
+| Artwork | Coil |
+| Background tasks | WorkManager, Kotlin coroutines |
+| Playlist matching | ISRC, fuzzy string similarity, metadata validation |
+| Analytics | Kotlin aggregation, descriptive statistics, Shannon entropy |
+| Build tooling | Gradle, Android Studio |
+
+## Installation
+
+1. Visit [GitHub Releases](https://github.com/Srikanthmadhan/Laya/releases) and download an available APK.
+2. Install it on an Android device running **Android 8.0 (API 26) or later**.
+3. Grant audio library permission to index music on your device.
+4. Open Online for internet-based discovery and streaming.
+
+Android may ask for permission to install an APK from the selected source. For an upgrade, use a build signed with the same key as the installed application.
 
 ## Build from source
 
-Install Android Studio, Android SDK Platform 37 and Platform Tools. Use Android Studio's bundled JDK. The app supports Android API 26 and newer. Let Gradle resolve dependencies on a first build. Gradle offline mode works with a populated cache.
+**Requirements:** Android Studio, Android SDK Platform 37, Android Platform Tools and the JDK bundled with Android Studio.
+
+```bash
+git clone https://github.com/Srikanthmadhan/Laya.git
+cd Laya
+```
+
+On Windows PowerShell:
 
 ```powershell
-.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest
+.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Open the app and grant audio library access to scan the device. To run instrumentation with a device attached, use `gradlew.bat :app:connectedDebugAndroidTest`. Add `-Pandroid.testInstrumentationRunnerArguments.liveOnline=true` to exercise live streaming.
+On macOS or Linux:
 
-## Online playback
+```bash
+./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
 
-Open **Online**, search for a track and tap it to play. Laya uses the unofficial JioSaavn catalogue and requests a signed audio URL for each recording. Media3 uses HTTP range requests for streaming and seeking. Stream URLs stay in memory. The provider controls availability by recording, region and access rights.
+### Instrumentation and release packaging
 
-The local library plays files indexed by Android MediaStore. Grant audio access to see your music. It works independently of the online catalogue.
+```powershell
+.\gradlew.bat :app:assembleDebugAndroidTest
+.\gradlew.bat :app:connectedDebugAndroidTest
+.\gradlew.bat :app:assembleRelease
+```
 
-## Release packaging
+With a supported device connected, the live-online instrumentation option can be enabled using `-Pandroid.testInstr9yMnTm4NSzvG9rrwjM2ec8xZgh1cafXH8.liveOnline=true`.
 
-Run `gradlew.bat :app:assembleRelease` to create `app/build/outputs/apk/release/app-release-unsigned.apk`. Use Android Studio's **Generate Signed Bundle / APK** with your own signing key to prepare a distributable artifact. Keep the keystore, passwords and machine-specific paths outside Git. Verify the signed release on a device before distributing it.
+The unsigned release APK is generated under `app/build/outputs/apk/release/`. Use Android Studio's **Generate Signed Bundle / APK** workflow and keep signing credentials outside version control.
 
-See [verification notes](VERIFICATION.md) for the device tested and the remaining checks. Third-party streaming depends on upstream availability and access. Crossfade and the app-controlled gapless setting are unfinished. Playback routes, audio effects and display behavior require physical-device checks.
+## Verification & limitations
 
-## Résumé description
+See [VERIFICATION.md](https://github.com/Srikanthmadhan/Laya/blob/main/VERIFICATION.md) for documented build checks, live provider probes and remaining device tests. Those results apply to the builds described there, not automatically to every later update.
 
-Built an offline-first Android music player with Kotlin, Jetpack Compose and Media3. Implemented a persistent playback queue, MediaStore indexing, synchronized user-imported lyrics and listening insights backed by Room.
+- The online integration uses an unofficial JioSaavn catalogue interface and provider-issued authorization. Availability depends on region, recording, provider policies and access rights.
+- Playlist migration uses exported metadata; it does not transfer Spotify audio or guarantee that every original recording exists in the destination catalogue.
+- Audio effects, visualizer and media controls can vary by Android version and device hardware.
+- Crossfade and the app-controlled gapless setting are unfinished according to the repository's verification notes.
+- Playlist analytics depend on available metadata and actual recorded playback. Missing values and incomplete historical attribution limit some metrics.
+
+## Privacy & third-party services
+
+Local library access is used to discover and play device music. Online search and playback require network requests to the integrated catalogue; playlist matching also sends relevant search metadata to that catalogue. Playlist imports do not require Spotify credentials inside Laya. Keep private playlist exports, signed media URLs, access credentials and signing keys out of the public repository.
+
+Laya is an independent application and is not affiliated with Spotify or JioSaavn. Music, artwork and third-party metadata remain subject to their respective rights and applicable terms. Use authorized sources and recordings.
+
+## About the project
+
+Developed by [Srikanth Madhan](https://github.com/Srikanthmadhan).
+
+Laya demonstrates native Android software engineering, media playback infrastructure, information retrieval, cross-platform metadata migration and statistical listening analytics in a single application.
+
+<div align="center">
+
+---
+
+**L A Y A** · Your music, your way.
+
+[Source code](https://github.com/Srikanthmadhan/Laya) · [Releases](https://github.com/Srikanthmadhan/Laya/releases) · [Report an issue](https://github.com/Srikanthmadhan/Laya/issues)
+
+</div>
