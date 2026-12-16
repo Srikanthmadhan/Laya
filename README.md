@@ -34,6 +34,12 @@ flowchart LR
     Online --> Provider["Catalogue and authorized audio"]
 ```
 
+## Playlist migration and insights
+
+Open **Online → Library → Playlists → Add playlist → Import playlist**. Choose an Exportify CSV, generic CSV or JSON, Spotify playlist JSON, TXT song list, or ZIP archive. Preview and rename the playlist before import. Laya uses the online catalogue to match recordings and preserves the original playlist order and duplicate entries. Use **Review unmatched** to resolve entries the catalogue could not match.
+
+Open **Playlist insights** from an online playlist to explore artists, albums, release decades, playlist additions and listening activity. Online and offline playlists can export to CSV, JSON or TXT.
+
 ## Install
 
 Download the debug APK from [GitHub Releases](https://github.com/Srikanthmadhan/Laya/releases). Open it on an Android device running Android 8.0 or later.

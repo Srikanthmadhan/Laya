@@ -94,8 +94,13 @@ class OnlineLibraryRepository @Inject constructor(private val database: LayaData
             }
         }
     }
-    internal val catalogue = dao.observe("library").distinctUntilChanged().map { payload ->
-        try { decode(payload) } catch (_: IllegalArgumentException) { OnlineLibrary(readFailed = true) }
+    internal val catalogue = dao.observeLibrary().distinctUntilChanged().map { payload ->
+        try {
+            if (payload?.startsWith('!') == true) database.withTransaction { decode(readLibrary()) }
+            else decode(payload)
+        } catch (_: IllegalArgumentException) {
+            OnlineLibrary(readFailed = true)
+        }
     }.catch { error ->
         if (error is CancellationException) throw error
         emit(OnlineLibrary(readFailed = true))
@@ -107,10 +112,10 @@ class OnlineLibraryRepository @Inject constructor(private val database: LayaData
     internal fun hours(first: String, last: String) = activity.observeHours(first, last)
     internal val firstListens = activity.observeFirstListens()
 
-    internal suspend fun settingsSnapshot(): OnlineLibrary = decode(dao.read("library"))
+    internal suspend fun settingsSnapshot(): OnlineLibrary = database.withTransaction { decode(readLibrary()) }
 
     internal suspend fun snapshot(): OnlineLibrary = database.withTransaction {
-        val state = decode(dao.read("library"))
+        val state = decode(readLibrary())
         state.copy(listening = state.listening + activity.daily())
     }
 
@@ -134,10 +139,26 @@ class OnlineLibraryRepository @Inject constructor(private val database: LayaData
     private fun decode(payload: String?) =
         payload?.let { storageJson.decodeFromString<OnlineLibrary>(it) } ?: OnlineLibrary()
 
+    // A large imported library can exceed Android's CursorWindow for one TEXT value.
+    // Each read is inside a transaction so all chunks come from the same snapshot.
+    private suspend fun readLibrary(): String? {
+        val length = dao.payloadLength("library") ?: return null
+        if (length <= 131_072) return dao.read("library")
+        return buildString(length) {
+            for (start in 1..length step 131_072) append(checkNotNull(dao.payloadChunk("library", start)))
+        }
+    }
+
     private suspend fun edit(transform: (OnlineLibrary) -> OnlineLibrary) = database.withTransaction {
-        val current = decode(dao.read("library"))
+        val current = decode(readLibrary())
         val updated = transform(current)
-        if (updated != current) dao.write(OnlineStateEntity("library", Json.encodeToString(updated)))
+        if (updated != current) {
+            val payload = Json.encodeToString(updated)
+            dao.write(OnlineStateEntity("library", payload))
+            if (payload.length > 131_072) {
+                dao.write(OnlineStateEntity("library-revision", UUID.randomUUID().toString()))
+            }
+        }
     }
 
     suspend fun toggleFavourite(song: Song): Boolean {
@@ -169,6 +190,40 @@ class OnlineLibraryRepository @Inject constructor(private val database: LayaData
                 description.trim(), artwork, addedAt = System.currentTimeMillis())
             library.copy(playlists = library.playlists + playlist, playlistAdds = state.trackAdditions(playlist.keys))
         }
+    }
+
+    // Imports use their job ID as the stable playlist ID and preserve repeated entries.
+    internal suspend fun saveImportedPlaylist(
+        id: String, name: String, songs: List<Song>, expectedKeys: List<String>,
+        replaceName: Boolean = false
+    ): Boolean {
+        var saved = false
+        edit { state ->
+            val previous = state.playlists.firstOrNull { it.id == id }
+            if (previous != null && previous.keys != expectedKeys) return@edit state
+            val entries = songs.filter(Song::isOnline)
+            val tracks = entries.distinctBy(Song::stableSongKey).filterNot { it.stableSongKey in state.tracks }.associate { song ->
+                song.stableSongKey to LayaOnlineTrack.fromSong(song)
+            }
+            val playlist = (previous ?: OnlinePlaylist(id, name, addedAt = System.currentTimeMillis()))
+                .copy(name = if (replaceName) name else previous?.name ?: name, keys = entries.map(Song::stableSongKey))
+            saved = true
+            state.copy(tracks = state.tracks + tracks,
+                playlists = if (previous == null) state.playlists + playlist
+                    else state.playlists.map { if (it.id == id) playlist else it })
+        }
+        return saved
+    }
+
+    internal suspend fun undoImportedPlaylist(id: String, expectedKeys: List<String>): Boolean {
+        var removed = false
+        edit { state ->
+            val previous = state.playlists.firstOrNull { it.id == id } ?: return@edit state
+            if (previous.keys != expectedKeys) return@edit state
+            removed = true
+            state.copy(playlists = state.playlists.filterNot { it.id == id })
+        }
+        return removed
     }
 
     suspend fun editPlaylist(id: String, name: String, description: String, artwork: String?) = edit { state ->

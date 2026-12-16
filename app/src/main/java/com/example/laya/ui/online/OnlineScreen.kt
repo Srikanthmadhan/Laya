@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,6 +39,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.MaterialTheme
@@ -92,6 +97,11 @@ fun OnlineScreen(
 ) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
+    val migration: PlaylistMigrationViewModel = hiltViewModel()
+    var addPlaylistOpen by rememberSaveable { mutableStateOf(false) }
+    var importOpen by rememberSaveable { mutableStateOf(false) }
+    var insightsOpen by rememberSaveable { mutableStateOf(false) }
+    var playlistMenuOpen by remember { mutableStateOf(false) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val library by viewModel.library.collectAsStateWithLifecycle()
     val discovery by viewModel.discoveryShelves.collectAsStateWithLifecycle()
@@ -126,6 +136,30 @@ fun OnlineScreen(
     LaunchedEffect(playlist?.keys) { draftKeys = playlist?.keys.orEmpty() }
     val playlistTracks = remember(playlist?.keys, library.tracks, library.favourites) {
         library.songs(playlist?.keys.orEmpty())
+    }
+    if (addPlaylistOpen) {
+        AddOnlinePlaylistSheet(onClose = { addPlaylistOpen = false }, create = {
+            addPlaylistOpen = false
+            renameId = null
+            nameDialog = true
+        }, importFile = {
+            addPlaylistOpen = false
+            importOpen = true
+        })
+    }
+    if (importOpen) {
+        val art = remember(library.playlists, library.tracks) {
+            library.playlists.associate { it.id to library.songs(it.keys.take(4)) }
+        }
+        PlaylistImportPanel(onClose = { importOpen = false }, onOpen = { id ->
+            importOpen = false
+            page = OnlinePage.LIBRARY
+            playlistId = id
+        }, onPlay = onCollectionPlay, playlistArtwork = art, model = migration)
+    }
+    if (insightsOpen && playlist != null) {
+        PlaylistInsightsPanel(playlist.id, playlist.name, playlistTracks, library.listening,
+            onClose = { insightsOpen = false }, onPlay = onCollectionPlay, model = migration)
     }
     LaunchedEffect(playlist?.id, playlist?.keys) {
         if (playlist != null) viewModel.recommendForPlaylist(playlistTracks)
@@ -420,6 +454,22 @@ fun OnlineScreen(
                         tracks.filter { listOf(it.title, it.artist, it.album).any { text -> text.contains(playlistQuery.trim(), ignoreCase = true) } }
                     item {
                         Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                IconButton(onClick = { insightsOpen = true }) {
+                                    Icon(Icons.Default.Insights, contentDescription = "Playlist insights")
+                                }
+                                Box {
+                                    IconButton(onClick = { playlistMenuOpen = true }) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "Playlist options")
+                                    }
+                                    DropdownMenu(expanded = playlistMenuOpen, onDismissRequest = { playlistMenuOpen = false }) {
+                                        DropdownMenuItem(text = { Text("Playlist insights and export") }, onClick = {
+                                            playlistMenuOpen = false
+                                            insightsOpen = true
+                                        })
+                                    }
+                                }
+                            }
                             PlaylistMosaic(playlist.artwork, tracks, 156.dp)
                             Text(playlist.name, style = MaterialTheme.typography.headlineMedium,
                                 modifier = Modifier.padding(top = 12.dp))
@@ -464,10 +514,9 @@ fun OnlineScreen(
                     }
                     if (editingTracks) {
                         val byKey = matchingTracks.associateBy(Song::stableSongKey)
-                        items(draftKeys.mapNotNull(byKey::get), key = Song::stableSongKey) { song ->
+                        itemsIndexed(draftKeys.mapNotNull(byKey::get)) { index, song ->
                             val key = song.stableSongKey
                             val drag: ((Int) -> Unit)? = if (playlistQuery.isBlank()) { offset ->
-                                val index = draftKeys.indexOf(key)
                                 val target = index + offset
                                 if (index >= 0 && target in draftKeys.indices) {
                                     draftKeys = draftKeys.toMutableList().apply { add(target, removeAt(index)) }
@@ -479,7 +528,7 @@ fun OnlineScreen(
                                 onDragCancelled = { draftKeys = playlist.keys })
                         }
                     } else {
-                        items(matchingTracks, key = Song::stableSongKey) { row(it, true) }
+                        itemsIndexed(matchingTracks, key = { index, song -> "$index-${song.stableSongKey}" }) { _, song -> row(song, true) }
                     }
                     if (matchingTracks.isEmpty()) item {
                         SectionTitle(if (tracks.isEmpty()) "This playlist is empty" else "No matching tracks")
@@ -513,7 +562,11 @@ fun OnlineScreen(
                             item {
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text("Your playlists", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                                    TextButton(onClick = { renameId = null; nameDialog = true }) { Text("New playlist") }
+                                    Button(onClick = { addPlaylistOpen = true }) {
+                                        Icon(Icons.Default.Add, null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Add playlist")
+                                    }
                                 }
                             }
                             item { OnlineSections(PlaylistSort.entries, playlistSort, PlaylistSort::label) { playlistSort = it } }

@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +37,11 @@ import com.example.laya.domain.model.Song
 import com.example.laya.ui.common.ArtworkImage
 import com.example.laya.ui.common.DetailHeader
 import com.example.laya.ui.common.TrackRow
+import com.example.laya.ui.common.PlaylistExportMenu
+import com.example.laya.playlistmigration.InsightTrack
+import com.example.laya.playlistmigration.insightTrack
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DetailScreen(
@@ -96,6 +102,15 @@ fun DetailScreen(
                 },
                 onToggleSave = { viewModel.toggleSave() }
             )
+        }
+
+        if (type is DetailType.PlaylistDetail) {
+            item {
+                val exportTracks by produceState<List<InsightTrack>?>(null, tracks) {
+                    value = withContext(Dispatchers.Default) { tracks.mapIndexed { index, song -> song.insightTrack(index) } }
+                }
+                exportTracks?.let { PlaylistExportMenu(title, it) }
+            }
         }
 
         // Artist Detail Custom Shelves: Popular, Albums, Appears On
