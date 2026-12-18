@@ -66,13 +66,22 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.laya.data.remote.ArtistDiscographyKind
+import com.example.laya.data.remote.LayaCataloguePlaylist
 import com.example.laya.data.repository.OnlineLibrary
 import com.example.laya.domain.model.Song
+import com.example.laya.playback.download.OnlineDownloadRecord
+import com.example.laya.playback.download.OnlineDownloadStatus
+import com.example.laya.playback.player.catalogText
+import com.example.laya.playlistmigration.ImportPhase
+import com.example.laya.ui.common.ResonanceExplanationDialog
+import com.example.laya.ui.common.TrackDownloadButton
 import com.example.laya.ui.common.TrackRow
+import com.example.laya.ui.common.onlineDownloadsContent
 import java.util.Locale
 
-private enum class OnlinePage(val label: String) {
-    HOME("For you"), SEARCH("Search"), LIBRARY("Library"), INSIGHTS("Insights")
+internal enum class OnlinePage(val label: String) {
+    HOME("For you"), SEARCH("Search"), LIBRARY("Library"), PLAYLISTS("Playlists")
 }
 
 private enum class SearchSource(val label: String) {
@@ -80,27 +89,74 @@ private enum class SearchSource(val label: String) {
 }
 
 private enum class PlaylistSort(val label: String) {
-    ADDED("Recently added"), PLAYED("Recently played")
+    ADDED("Recently added"), PLAYED("Recently played"), NAME("A-Z")
 }
 
 private enum class LibraryFilter(val label: String) {
-    FAVOURITES("Favourites"), PLAYLISTS("Playlists"), HISTORY("History")
+    FAVOURITES("Favourites"), DOWNLOADS("Downloads"), HISTORY("History")
+}
+
+private data class HomeCollectionsSnapshot(
+    val recent: List<Song>,
+    val recentlyPlayedAlbums: List<OnlineCollection>,
+    val frequentArtists: List<OnlineCollection>,
+    val frequentAlbums: List<OnlineCollection>,
+    val favouriteArtists: List<OnlineCollection>,
+    val recommended: List<Song>
+)
+
+@Composable
+internal fun OnlineInsightsHost(
+    onSongClick: (Song) -> Unit,
+    onCollectionPlay: (List<Song>, String) -> Unit,
+    viewModel: OnlineViewModel = hiltViewModel(),
+    modifier: Modifier = Modifier
+) {
+    val listState = rememberLazyListState()
+    val snackbar = remember { SnackbarHostState() }
+    val message by viewModel.message.collectAsStateWithLifecycle()
+    LaunchedEffect(message) {
+        message?.let { snackbar.showSnackbar(it); viewModel.dismissMessage() }
+    }
+    Box(modifier.fillMaxSize()) {
+        OnlineInsightsScreen(
+            listState,
+            viewModel::insights,
+            onSongClick,
+            onCollectionPlay,
+            viewModel::radio,
+            onSave = viewModel::savePlaylist
+        )
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+    }
 }
 
 @Composable
-fun OnlineScreen(
+internal fun OnlineScreen(
     onSongClick: (Song) -> Unit,
     onCollectionPlay: (List<Song>, String) -> Unit,
     onSettings: () -> Unit,
     viewModel: OnlineViewModel = hiltViewModel(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    applyStatusBarPadding: Boolean = true,
+    initialPage: OnlinePage = OnlinePage.HOME,
+    initialPlaylistId: String? = null,
+    initialCollection: Pair<CollectionKind, String>? = null,
+    onExit: (() -> Unit)? = null,
+    showSectionTabs: Boolean = true,
+    onCollectionPlayAt: (List<Song>, Int, String, Boolean?) -> Unit = { songs, startIndex, title, _ ->
+        onCollectionPlay(songs.drop(startIndex), title)
+    }
 ) {
+    val playlistGridColumns = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 650) 4 else 2
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val migration: PlaylistMigrationViewModel = hiltViewModel()
     var addPlaylistOpen by rememberSaveable { mutableStateOf(false) }
     var importOpen by rememberSaveable { mutableStateOf(false) }
     var insightsOpen by rememberSaveable { mutableStateOf(false) }
+    var reviewImportId by rememberSaveable { mutableStateOf<String?>(null) }
+    var playlistGrid by rememberSaveable { mutableStateOf(true) }
     var playlistMenuOpen by remember { mutableStateOf(false) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val library by viewModel.library.collectAsStateWithLifecycle()
@@ -112,25 +168,72 @@ fun OnlineScreen(
     var batchSongKeys by remember { mutableStateOf<List<String>>(emptyList()) }
     var showHidden by rememberSaveable { mutableStateOf(false) }
     var playlistSort by rememberSaveable { mutableStateOf(PlaylistSort.ADDED) }
-    var playlistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var playlistSearchQuery by rememberSaveable { mutableStateOf("") }
+    var playlistId by rememberSaveable { mutableStateOf(initialPlaylistId) }
     var playlistQuery by rememberSaveable(playlistId) { mutableStateOf("") }
     var editingTracks by rememberSaveable(playlistId) { mutableStateOf(false) }
     var selectedTracks by remember(playlistId) { mutableStateOf<Set<String>>(emptySet()) }
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val currentSong by viewModel.currentSong.collectAsStateWithLifecycle()
     val playing by viewModel.isPlaying.collectAsStateWithLifecycle()
-    var page by rememberSaveable { mutableStateOf(OnlinePage.HOME) }
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val wifiOnlyDownloads by viewModel.wifiOnlyDownloads.collectAsStateWithLifecycle()
+    var selectingDownloads by rememberSaveable { mutableStateOf(false) }
+    var selectedDownloadKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var page by rememberSaveable { mutableStateOf(initialPage) }
     var targetSong by remember { mutableStateOf<Song?>(null) }
     var infoSong by remember { mutableStateOf<Song?>(null) }
+    var whySong by remember { mutableStateOf<Song?>(null) }
     var nameDialog by remember { mutableStateOf(false) }
     var renameId by remember { mutableStateOf<String?>(null) }
     var deleteId by remember { mutableStateOf<String?>(null) }
     var filter by rememberSaveable { mutableStateOf(LibraryFilter.FAVOURITES) }
-    var collectionKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var collectionKind by rememberSaveable { mutableStateOf(CollectionKind.ALBUM) }
-    val albums = remember(library, state.songs) { knownCollections(library, state.songs, CollectionKind.ALBUM) }
-    val artists = remember(library, state.songs) { knownCollections(library, state.songs, CollectionKind.ARTIST) }
+    var collectionKey by rememberSaveable { mutableStateOf(initialCollection?.second) }
+    var collectionKind by rememberSaveable { mutableStateOf(initialCollection?.first ?: CollectionKind.ALBUM) }
+    var artistSongQuery by rememberSaveable(collectionKey) { mutableStateOf("") }
+    var showAllTopSongs by rememberSaveable(collectionKey) { mutableStateOf(false) }
+    var discographyFilter by rememberSaveable(collectionKey) { mutableStateOf<ArtistDiscographyKind?>(null) }
+    var activeCataloguePlaylist by remember { mutableStateOf<LayaCataloguePlaylist?>(null) }
+    val importHistory by migration.history.collectAsStateWithLifecycle()
+    val importedPlaylistIds = remember(importHistory) {
+        importHistory.filter { it.phase in setOf(ImportPhase.SAVED, ImportPhase.READY, ImportPhase.RUNNING, ImportPhase.PAUSED) }
+            .mapTo(mutableSetOf()) { it.playlistId }
+    }
+    val albums = remember(library, state.songs, state.albums) {
+        catalogueCollections(knownCollections(library, state.songs, CollectionKind.ALBUM), state.albums)
+    }
+    val artists = remember(library, state.songs, state.artists) {
+        artistCollections(knownCollections(library, state.songs, CollectionKind.ARTIST), state.artists)
+    }
     val collection = (if (collectionKind == CollectionKind.ALBUM) albums else artists).firstOrNull { it.key == collectionKey }
+        ?: collectionKey?.let { key ->
+            when {
+                collectionKind == CollectionKind.ARTIST && key.startsWith("artist:") ->
+                    OnlineCollection(key, "Artist", "", null, emptyList(), CollectionKind.ARTIST, 0, artistId = key.removePrefix("artist:"))
+                collectionKind == CollectionKind.ALBUM && key.startsWith("album:") ->
+                    OnlineCollection(key, "Album", "", null, emptyList(), CollectionKind.ALBUM, 0, albumId = key.removePrefix("album:"))
+                collectionKind == CollectionKind.ALBUM && key.startsWith("album-track:") ->
+                    OnlineCollection(key, "Album", "", null, emptyList(), CollectionKind.ALBUM, 0,
+                        seedTrackKey = key.removePrefix("album-track:"))
+                collectionKind == CollectionKind.ALBUM -> albums.firstOrNull { item -> item.songs.any { song ->
+                    val title = song.album.trim().lowercase(java.util.Locale.ROOT)
+                    key == "legacy:${title.length}:$title:${song.artworkUri.orEmpty()}" ||
+                        key == "${title.length}:$title${song.artist.trim().lowercase(java.util.Locale.ROOT)}"
+                } }
+                else -> null
+            }
+        }
+    val (albumState, retryAlbum) = rememberAlbumCollection(collection, viewModel::fetchAlbum)
+    val artistController = rememberArtistProfile(collection, viewModel::fetchArtist, viewModel::loadMoreArtistSongs)
+    val displayedCollection = collection?.let { current ->
+        albumState.details?.album?.let { album -> current.copy(title = album.title, subtitle = album.artist, artwork = album.artwork ?: current.artwork) } ?: current
+    }
+    val collectionSongs = if (collection?.kind == CollectionKind.ALBUM && albumState.loading) {
+        emptyList()
+    } else {
+        albumState.songs(collection?.songs.orEmpty())
+    }
+    val playableCollectionSongs = collectionSongs.filter(Song::isAvailable)
     val playlist = library.playlists.firstOrNull { it.id == playlistId }
     var draftKeys by remember(playlistId) { mutableStateOf(playlist?.keys.orEmpty()) }
     LaunchedEffect(playlist?.keys) { draftKeys = playlist?.keys.orEmpty() }
@@ -147,19 +250,25 @@ fun OnlineScreen(
             importOpen = true
         })
     }
+    activeCataloguePlaylist?.let { catPlaylist ->
+        CataloguePlaylistDialog(
+            playlist = catPlaylist,
+            fetchDetails = viewModel::fetchCataloguePlaylist,
+            onDismiss = { activeCataloguePlaylist = null },
+            onPlayAt = onCollectionPlayAt,
+            onSaveToPlaylists = { title, songs -> viewModel.savePlaylist(title, songs) }
+        )
+    }
     if (importOpen) {
         val art = remember(library.playlists, library.tracks) {
             library.playlists.associate { it.id to library.songs(it.keys.take(4)) }
         }
-        PlaylistImportPanel(onClose = { importOpen = false }, onOpen = { id ->
+        PlaylistImportPanel(onClose = { importOpen = false; reviewImportId = null }, onOpen = { id ->
+            reviewImportId = null
             importOpen = false
-            page = OnlinePage.LIBRARY
+            page = OnlinePage.PLAYLISTS
             playlistId = id
-        }, onPlay = onCollectionPlay, playlistArtwork = art, model = migration)
-    }
-    if (insightsOpen && playlist != null) {
-        PlaylistInsightsPanel(playlist.id, playlist.name, playlistTracks, library.listening,
-            onClose = { insightsOpen = false }, onPlay = onCollectionPlay, model = migration)
+        }, onPlay = onCollectionPlay, playlistArtwork = art, model = migration, reviewJobId = reviewImportId)
     }
     LaunchedEffect(playlist?.id, playlist?.keys) {
         if (playlist != null) viewModel.recommendForPlaylist(playlistTracks)
@@ -177,11 +286,14 @@ fun OnlineScreen(
         state.songs.map { it.copy(isLiked = it.stableSongKey in favourites) }
     }
 
-    val searchCollections = remember(results, albums, artists) {
+    val searchCollections = remember(results, albums, artists, state.albums, state.artists) {
         val keys = results.mapTo(mutableSetOf(), Song::stableSongKey)
-        fun matching(collections: List<OnlineCollection>) =
-            collections.filter { entry -> entry.songs.any { it.stableSongKey in keys } }.take(8)
-        matching(albums) to matching(artists)
+        val remoteArtistIds = state.artists.mapTo(mutableSetOf()) { it.id }
+        val matchingArtists = artists.filter { entry ->
+            entry.artistId in remoteArtistIds || entry.songs.any { it.stableSongKey in keys }
+        }.take(12)
+        val remoteIds = state.albums.map { it.id }.toSet()
+        albums.filter { it.albumId in remoteIds || it.songs.any { song -> song.stableSongKey in keys } }.take(20) to matchingArtists
     }
 
     fun openCollection(entry: OnlineCollection) {
@@ -189,23 +301,70 @@ fun OnlineScreen(
         collectionKey = entry.key
     }
 
-    androidx.activity.compose.BackHandler(playlistId != null || collectionKey != null || page != OnlinePage.HOME) {
+    if (insightsOpen && playlist != null) {
+        PlaylistInsightsPanel(playlist.id, playlist.name, playlistTracks, library.listening,
+            onClose = { insightsOpen = false }, onPlay = onCollectionPlay, model = migration,
+            artwork = playlist.artwork, onReview = { id ->
+                reviewImportId = id
+                importOpen = true
+            })
+        return
+    }
+    fun goBack() {
         when {
+            onExit != null && (initialPlaylistId != null && playlistId == initialPlaylistId ||
+                initialCollection != null && collectionKey == initialCollection.second) -> onExit()
             collectionKey != null -> collectionKey = null
             playlistId != null -> playlistId = null
-            else -> page = OnlinePage.HOME
+            page == initialPage && onExit != null -> onExit()
+            onExit != null -> page = initialPage
+            else -> page = initialPage
         }
     }
+    androidx.activity.compose.BackHandler(onExit != null || playlistId != null || collectionKey != null || page != initialPage) {
+        goBack()
+    }
 
-    val row: @Composable (Song, Boolean) -> Unit = { song, editable ->
-        OnlineSongRow(song, currentSong?.stableSongKey, playing, {
-            focus.clearFocus()
-            onSongClick(song)
-        }) {
+    val rowWithAction: @Composable (Song, Boolean, (() -> Unit)?) -> Unit = { song, editable, onPlayOverride ->
+        val dlRecord = downloads[song.stableSongKey]
+        OnlineSongRow(
+            song = song,
+            currentKey = currentSong?.stableSongKey,
+            playing = playing,
+            onPlay = {
+                focus.clearFocus()
+                if (onPlayOverride != null) onPlayOverride() else onSongClick(song)
+            },
+            downloadRecord = dlRecord,
+            onDownloadAction = {
+                when (dlRecord?.status) {
+                    OnlineDownloadStatus.QUEUED, OnlineDownloadStatus.DOWNLOADING -> viewModel.cancelDownload(song.stableSongKey)
+                    OnlineDownloadStatus.COMPLETED -> viewModel.deleteDownload(song.stableSongKey)
+                    OnlineDownloadStatus.FAILED -> viewModel.retryDownload(song.stableSongKey)
+                    null, OnlineDownloadStatus.CANCELLED -> viewModel.downloadSong(song)
+                }
+            }
+        ) {
             DropdownMenuItem(text = { Text("Play next") }, onClick = { viewModel.playNext(song) })
             DropdownMenuItem(text = { Text("Add to queue") }, onClick = { viewModel.addToQueue(song) })
             DropdownMenuItem(text = { Text(if (song.isLiked) "Remove favourite" else "Add to favourites") },
                 onClick = { viewModel.favourite(song) })
+            if (song.isDownloadPermitted()) {
+                when (dlRecord?.status) {
+                    OnlineDownloadStatus.QUEUED, OnlineDownloadStatus.DOWNLOADING -> {
+                        DropdownMenuItem(text = { Text("Cancel download") }, onClick = { viewModel.cancelDownload(song.stableSongKey) })
+                    }
+                    OnlineDownloadStatus.COMPLETED -> {
+                        DropdownMenuItem(text = { Text("Remove download") }, onClick = { viewModel.deleteDownload(song.stableSongKey) })
+                    }
+                    OnlineDownloadStatus.FAILED -> {
+                        DropdownMenuItem(text = { Text("Retry download") }, onClick = { viewModel.retryDownload(song.stableSongKey) })
+                    }
+                    null, OnlineDownloadStatus.CANCELLED -> {
+                        DropdownMenuItem(text = { Text("Download") }, onClick = { viewModel.downloadSong(song) })
+                    }
+                }
+            }
             if (song.isOnline) {
                 DropdownMenuItem(text = { Text("Start Radio") }, onClick = { viewModel.radio(listOf(song), song.title) })
                 DropdownMenuItem(text = { Text("Add to playlist") }, onClick = { targetSong = song })
@@ -216,6 +375,7 @@ fun OnlineScreen(
                     })
             }
             DropdownMenuItem(text = { Text("Song information") }, onClick = { infoSong = song })
+            DropdownMenuItem(text = { Text("Why this song?") }, onClick = { whySong = song })
             if (editable && playlist != null) {
                 val index = playlist.keys.indexOf(song.stableSongKey)
                 DropdownMenuItem(text = { Text("Move up") }, enabled = index > 0,
@@ -227,6 +387,7 @@ fun OnlineScreen(
             }
         }
     }
+    val row: @Composable (Song, Boolean) -> Unit = { song, editable -> rowWithAction(song, editable, null) }
     val stateKey = collectionKey?.let { "collection-$collectionKind-$it" }
         ?: playlistId?.let { "playlist-$it" }
         ?: when (page) {
@@ -235,12 +396,12 @@ fun OnlineScreen(
             else -> page.name
         }
 
-    Box(modifier.fillMaxSize().statusBarsPadding()) {
+    Box(modifier.fillMaxSize().then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)) {
       Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            if (collectionKey != null || playlistId != null) {
-                IconButton(onClick = { if (collectionKey != null) collectionKey = null else playlistId = null }) {
+            if (collectionKey != null || playlistId != null || onExit != null) {
+                IconButton(onClick = ::goBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
             }
@@ -249,7 +410,7 @@ fun OnlineScreen(
                 modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
             IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, contentDescription = "Settings") }
         }
-        if (collectionKey == null && playlistId == null) {
+        if (showSectionTabs && collectionKey == null && playlistId == null) {
             OnlineSections(OnlinePage.entries, page, OnlinePage::label) { page = it }
         }
         if (page == OnlinePage.SEARCH && collectionKey == null) {
@@ -294,10 +455,23 @@ fun OnlineScreen(
                   }
               }
           }
-          if (page == OnlinePage.INSIGHTS && collectionKey == null && playlistId == null) {
-              OnlineInsightsScreen(listState, viewModel::insights, onSongClick, onCollectionPlay, viewModel::radio,
-                  onSave = viewModel::savePlaylist)
-          } else LazyColumn(
+          val homeShelves = if (page == OnlinePage.HOME && collectionKey == null && playlistId == null) {
+              remember(library, albums, artists) {
+                  val recent = library.songs(library.recentTracks)
+                  val inHistory = library.recentTracks.toSet()
+                  val recentlyPlayedAlbums = albums.filter { album -> album.songs.any { it.stableSongKey in inHistory } }.take(12)
+                  val frequentArtists = artists.filter { it.listenedMs > 0 }.sortedByDescending { it.listenedMs }.take(10)
+                  val frequentAlbums = albums.filter { it.listenedMs > 0 }.sortedByDescending { it.listenedMs }.take(10)
+                  val favouriteArtists = artists.filter { it.title in library.favouriteArtists }
+                  val recentHighlights = library.recentTracks.take(5).toSet()
+                  val recommended = library.songs(library.listening.groupBy { it.key }.entries
+                      .filterNot { it.key in recentHighlights }
+                      .sortedByDescending { entry -> entry.value.sumOf { it.listenedMs } }
+                      .map { it.key }.take(6))
+                  HomeCollectionsSnapshot(recent, recentlyPlayedAlbums, frequentArtists, frequentAlbums, favouriteArtists, recommended)
+              }
+          } else null
+          LazyColumn(
               state = listState,
               modifier = Modifier.fillMaxSize(),
               contentPadding = PaddingValues(bottom = 24.dp),
@@ -306,17 +480,77 @@ fun OnlineScreen(
             when {
                 collectionKey != null -> {
                     if (collection == null) item { SectionTitle("No tracks available for this collection") }
-                    else {
-                        item {
-                            CollectionHeader(collection,
-                                onRadio = { viewModel.radio(collection.songs, collection.title) },
-                                onFavourite = if (collection.kind == CollectionKind.ARTIST) {
-                                    { viewModel.favouriteArtist(collection.title, collection.songs) }
-                                } else null,
-                                favourite = collection.title in library.favouriteArtists
-                            ) { onCollectionPlay(collection.songs, collection.title) }
+                    else if (collection.kind == CollectionKind.ARTIST) {
+                        val artistName = artistController.state.profile?.artist?.name ?: collection.title
+                        val artistId = artistController.state.profile?.artist?.id ?: collection.artistId
+                        val personalPlaylists = matchingPersonalPlaylistsForArtist(
+                            library.playlists,
+                            library::songs,
+                            artistId,
+                            artistName
+                        )
+                        val followed = library.favouriteArtists.any { catalogText(it) == catalogText(artistName) }
+                        artistProfileContent(
+                            collection = collection,
+                            controller = artistController,
+                            personalPlaylists = personalPlaylists,
+                            personalPlaylistArtwork = { library.songs(it.keys.take(4)) },
+                            favourite = followed,
+                            showAllTopSongs = showAllTopSongs,
+                            onToggleTopSongs = { showAllTopSongs = !showAllTopSongs },
+                            songQuery = artistSongQuery,
+                            onSongQueryChange = { artistSongQuery = it },
+                            discographyFilter = discographyFilter,
+                            onDiscographyFilterChange = { discographyFilter = it },
+                            onFavourite = {
+                                viewModel.favouriteArtist(
+                                    artistName,
+                                    artistController.state.profile?.songs ?: collection.songs
+                                )
+                            },
+                            onRadio = viewModel::radio,
+                            onPlayAt = onCollectionPlayAt,
+                            onOpenAlbum = { album ->
+                                collectionKind = CollectionKind.ALBUM
+                                collectionKey = "album:${album.id}"
+                            },
+                            onOpenArtist = { rel ->
+                                collectionKind = CollectionKind.ARTIST
+                                collectionKey = "artist:${rel.id}"
+                            },
+                            onOpenPersonalPlaylist = { id ->
+                                collectionKey = null
+                                page = OnlinePage.PLAYLISTS
+                                playlistId = id
+                            },
+                            onOpenCataloguePlaylist = { pl -> activeCataloguePlaylist = pl }
+                        ) { song, playAction ->
+                            rowWithAction(song, false, playAction)
                         }
-                        items(collection.songs, key = Song::stableSongKey) { row(it, false) }
+                    } else {
+                        item {
+                            val albumTitle = displayedCollection?.title ?: collection.title
+                            CollectionHeader((displayedCollection ?: collection).copy(songs = if (albumState.loading) emptyList() else playableCollectionSongs),
+                                onRadio = { if (!albumState.loading) viewModel.radio(playableCollectionSongs, albumTitle) },
+                                onFavourite = null,
+                                favourite = false,
+                                onDownloadAlbum = {
+                                    if (!albumState.loading && playableCollectionSongs.isNotEmpty()) {
+                                        viewModel.downloadCollection(playableCollectionSongs, albumTitle)
+                                    }
+                                }.takeIf { collection.kind == CollectionKind.ALBUM && playableCollectionSongs.isNotEmpty() }
+                            ) { if (!albumState.loading && playableCollectionSongs.isNotEmpty()) onCollectionPlay(playableCollectionSongs, albumTitle) }
+                            Box(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) { AlbumCollectionStatus(albumState, collection.songs.size, retryAlbum) }
+                        }
+                        itemsIndexed(collectionSongs, key = { _, song -> song.stableSongKey }) { _, song ->
+                            val collectionTitle = displayedCollection?.title ?: collection.title
+                            rowWithAction(song, false) {
+                                val startIdx = playableCollectionSongs.indexOfFirst { it.stableSongKey == song.stableSongKey }
+                                if (startIdx >= 0) {
+                                    onCollectionPlayAt(playableCollectionSongs, startIdx, collectionTitle, null)
+                                }
+                            }
+                        }
                     }
                 }
                 searching -> {
@@ -332,9 +566,17 @@ fun OnlineScreen(
                                         selectSearchTracks = !selectSearchTracks
                                         if (!selectSearchTracks) selectedSearch = emptySet()
                                     }) { Text(if (selectSearchTracks) "Done" else "Select tracks") }
-                                    if (selectSearchTracks) TextButton(enabled = selectedSearch.isNotEmpty(), onClick = {
-                                        batchSongKeys = selectedSearch.toList()
-                                    }) { Text("Add selected to playlist") }
+                                    if (selectSearchTracks) {
+                                        TextButton(enabled = selectedSearch.isNotEmpty(), onClick = {
+                                            batchSongKeys = selectedSearch.toList()
+                                        }) { Text("Add selected") }
+                                        TextButton(enabled = selectedSearch.isNotEmpty(), onClick = {
+                                            val chosen = results.filter { it.stableSongKey in selectedSearch }
+                                            viewModel.downloadCollection(chosen, "${chosen.size} tracks")
+                                            selectedSearch = emptySet()
+                                            selectSearchTracks = false
+                                        }) { Text("Download selected") }
+                                    }
                                 }
                             }
                         }
@@ -367,7 +609,7 @@ fun OnlineScreen(
                                 }
                             }
                         }
-                        if (source == SearchSource.ONLINE && !selectSearchTracks && state.nextPage == null) {
+                        if (!selectSearchTracks) {
                             if (searchCollections.first.isNotEmpty()) item { ArtworkRail("Albums in these results", searchCollections.first, ::openCollection) }
                             if (searchCollections.second.isNotEmpty()) item { ArtworkRail("Artists in these results", searchCollections.second, ::openCollection) }
                         }
@@ -409,24 +651,27 @@ fun OnlineScreen(
                     item {
                         OnlineQuickLinks(
                             favourites = { filter = LibraryFilter.FAVOURITES; page = OnlinePage.LIBRARY },
-                            playlists = { filter = LibraryFilter.PLAYLISTS; page = OnlinePage.LIBRARY }
+                            playlists = { playlistId = null; page = OnlinePage.PLAYLISTS }
                         )
+                    }
+                    if (discovery.isNotEmpty()) item {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = viewModel::refreshDiscovery) { Text("Refresh mixes") }
+                        }
                     }
                     discovery.forEach { shelf ->
                         item("discovery-${shelf.title}") {
                             OnlineTrackRail(shelf.title, shelf.songs, onSongClick)
                         }
                     }
-                    val recent = library.songs(library.recentTracks)
-                    val inHistory = library.recentTracks.toSet()
-                    val recentlyPlayedAlbums = albums.filter { album -> album.songs.any { it.stableSongKey in inHistory } }.take(12)
-                    val frequentArtists = artists.filter { it.listenedMs > 0 }.sortedByDescending { it.listenedMs }.take(10)
-                    val frequentAlbums = albums.filter { it.listenedMs > 0 }.sortedByDescending { it.listenedMs }.take(10)
-                    if (recentlyPlayedAlbums.isNotEmpty()) item { ArtworkRail("Recently played albums", recentlyPlayedAlbums, ::openCollection) }
-                    if (recent.isNotEmpty()) {
-                        item { SectionTitle("Recently streamed") }
-                        items(recent.take(5), key = Song::stableSongKey) { row(it, false) }
-                    } else item {
+                    val homeSnapshot = checkNotNull(homeShelves)
+                    if (homeSnapshot.recentlyPlayedAlbums.isNotEmpty()) item(key = "home-recent-albums") {
+                        ArtworkRail("Recently played albums", homeSnapshot.recentlyPlayedAlbums, ::openCollection)
+                    }
+                    if (homeSnapshot.recent.isNotEmpty()) {
+                        item(key = "home-recent-heading") { SectionTitle("Recently streamed") }
+                        items(homeSnapshot.recent.take(5), key = Song::stableSongKey) { row(it, false) }
+                    } else item(key = "home-empty") {
                         Column(Modifier.padding(20.dp)) {
                             Text("Your listening starts here", style = MaterialTheme.typography.headlineSmall)
                             Text("Find a song to build your recently played collection.",
@@ -434,21 +679,15 @@ fun OnlineScreen(
                             TextButton(onClick = { page = OnlinePage.SEARCH }) { Text("Search music") }
                         }
                     }
-                    val favouriteArtists = artists.filter { it.title in library.favouriteArtists }
-                    if (favouriteArtists.isNotEmpty()) item { ArtworkRail("Favourite Artists", favouriteArtists, ::openCollection) }
-                    if (frequentArtists.isNotEmpty()) item { ArtworkRail("Frequently played artists", frequentArtists, ::openCollection) }
-                    if (frequentAlbums.isNotEmpty()) item { ArtworkRail("Frequently played albums", frequentAlbums, ::openCollection) }
-                    val recentHighlights = library.recentTracks.take(5).toSet()
-                    val recommended = library.songs(library.listening.groupBy { it.key }.entries
-                        .filterNot { it.key in recentHighlights }
-                        .sortedByDescending { entry -> entry.value.sumOf { it.listenedMs } }
-                        .map { it.key }.take(6))
-                    if (recommended.isNotEmpty()) {
-                        item { SectionTitle("Rediscover Your Music") }
-                        items(recommended, key = { "recommend-${it.stableSongKey}" }) { row(it, false) }
+                    if (homeSnapshot.favouriteArtists.isNotEmpty()) item(key = "home-fav-artists") { ArtworkRail("Favourite Artists", homeSnapshot.favouriteArtists, ::openCollection) }
+                    if (homeSnapshot.frequentArtists.isNotEmpty()) item(key = "home-freq-artists") { ArtworkRail("Frequently played artists", homeSnapshot.frequentArtists, ::openCollection) }
+                    if (homeSnapshot.frequentAlbums.isNotEmpty()) item(key = "home-freq-albums") { ArtworkRail("Frequently played albums", homeSnapshot.frequentAlbums, ::openCollection) }
+                    if (homeSnapshot.recommended.isNotEmpty()) {
+                        item(key = "home-rediscover-heading") { SectionTitle("Rediscover Your Music") }
+                        items(homeSnapshot.recommended, key = { "recommend-${it.stableSongKey}" }) { row(it, false) }
                     }
                 }
-                page == OnlinePage.LIBRARY && playlist != null -> {
+                page == OnlinePage.PLAYLISTS && playlist != null -> {
                     val tracks = playlistTracks
                     val matchingTracks = if (playlistQuery.isBlank()) tracks else
                         tracks.filter { listOf(it.title, it.artist, it.album).any { text -> text.contains(playlistQuery.trim(), ignoreCase = true) } }
@@ -482,13 +721,20 @@ fun OnlineScreen(
                                     onCollectionPlay(tracks, playlist.name)
                                 }) { Text("Play all") }
                                 TextButton(enabled = tracks.isNotEmpty(), onClick = {
-                                    val shuffled = tracks.shuffled()
-                                    viewModel.markPlaylistPlayed(playlist.id)
-                                    onCollectionPlay(shuffled, playlist.name)
+                                    val playable = tracks.filter(Song::isAvailable)
+                                    if (playable.isNotEmpty()) {
+                                        viewModel.markPlaylistPlayed(playlist.id)
+                                        onCollectionPlayAt(playable, playable.indices.random(), playlist.name, true)
+                                    }
                                 }) { Text("Shuffle play") }
                             }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 item { TextButton(enabled = tracks.isNotEmpty(), onClick = { viewModel.enqueuePlaylist(tracks) }) { Text("Add to queue") } }
+                                item {
+                                    TextButton(enabled = tracks.any { it.isDownloadPermitted() }, onClick = {
+                                        viewModel.downloadCollection(tracks, playlist.name)
+                                    }) { Text("Download playlist") }
+                                }
                                 item { TextButton(enabled = tracks.isNotEmpty(), onClick = { viewModel.radio(tracks, playlist.name) }) { Text("Radio") } }
                                 item { TextButton(onClick = { renameId = playlist.id; nameDialog = true }) { Text("Edit details") } }
                                 item { TextButton(onClick = { deleteId = playlist.id }) { Text("Delete") } }
@@ -506,15 +752,26 @@ fun OnlineScreen(
                                 selectedTracks = emptySet()
                                 draftKeys = playlist.keys
                             }) { Text(if (editingTracks) "Done" else "Edit tracks") }
-                            if (editingTracks) TextButton(enabled = selectedTracks.isNotEmpty(), onClick = {
-                                viewModel.removeSongs(playlist.id, selectedTracks)
-                                selectedTracks = emptySet()
-                            }) { Text("Remove selected") }
+                            if (editingTracks) {
+                                TextButton(enabled = selectedTracks.isNotEmpty(), onClick = {
+                                    viewModel.removeSongs(playlist.id, selectedTracks)
+                                    selectedTracks = emptySet()
+                                }) { Text("Remove selected") }
+                                TextButton(enabled = selectedTracks.isNotEmpty(), onClick = {
+                                    val chosen = tracks.filter { it.stableSongKey in selectedTracks }
+                                    viewModel.downloadCollection(chosen, "${chosen.size} tracks")
+                                    selectedTracks = emptySet()
+                                    editingTracks = false
+                                }) { Text("Download selected") }
+                            }
                         }
                     }
                     if (editingTracks) {
                         val byKey = matchingTracks.associateBy(Song::stableSongKey)
-                        itemsIndexed(draftKeys.mapNotNull(byKey::get)) { index, song ->
+                        itemsIndexed(
+                            items = draftKeys.mapNotNull(byKey::get),
+                            key = { _, song -> "edit-${song.stableSongKey}" }
+                        ) { index, song ->
                             val key = song.stableSongKey
                             val drag: ((Int) -> Unit)? = if (playlistQuery.isBlank()) { offset ->
                                 val target = index + offset
@@ -528,7 +785,16 @@ fun OnlineScreen(
                                 onDragCancelled = { draftKeys = playlist.keys })
                         }
                     } else {
-                        itemsIndexed(matchingTracks, key = { index, song -> "$index-${song.stableSongKey}" }) { _, song -> row(song, true) }
+                        val playablePlaylist = tracks.filter(Song::isAvailable)
+                        itemsIndexed(matchingTracks, key = { index, song -> "$index-${song.stableSongKey}" }) { _, song ->
+                            rowWithAction(song, true) {
+                                val startIdx = playablePlaylist.indexOfFirst { it.stableSongKey == song.stableSongKey }
+                                if (startIdx >= 0) {
+                                    viewModel.markPlaylistPlayed(playlist.id)
+                                    onCollectionPlayAt(playablePlaylist, startIdx, playlist.name, null)
+                                }
+                            }
+                        }
                     }
                     if (matchingTracks.isEmpty()) item {
                         SectionTitle(if (tracks.isEmpty()) "This playlist is empty" else "No matching tracks")
@@ -542,6 +808,115 @@ fun OnlineScreen(
                                 TextButton(onClick = { viewModel.addSongsToPlaylist(playlist.id, listOf(song)) }) { Text("Add") }
                             }
                         }
+                    }
+                }
+                page == OnlinePage.PLAYLISTS -> {
+                    item(key = "spotify-import-card") {
+                        androidx.compose.material3.Surface(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        "Import from Spotify",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                    )
+                                    Text(
+                                        "Bring your music collection into Laya",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    importHistory.firstOrNull()?.let { latest ->
+                                        Text(
+                                            "Latest: ${latest.name} (${latest.matched}/${latest.total} matched)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Button(onClick = { importOpen = true }) { Text("Import playlist") }
+                            }
+                        }
+                    }
+                    item {
+                        OutlinedTextField(
+                            value = playlistSearchQuery,
+                            onValueChange = { playlistSearchQuery = it },
+                            placeholder = { Text("Search playlists") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (playlistSearchQuery.isNotEmpty()) {
+                                    TextButton(onClick = { playlistSearchQuery = "" }) { Text("Clear") }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
+                        )
+                    }
+                    item {
+                        PlaylistLibraryHeader(playlistGrid, { playlistGrid = !playlistGrid },
+                            { addPlaylistOpen = true })
+                    }
+                    item { OnlineSections(PlaylistSort.entries, playlistSort, PlaylistSort::label) { playlistSort = it } }
+                    val sorted = when (playlistSort) {
+                        PlaylistSort.PLAYED -> library.playlists.sortedByDescending { it.playedAt }
+                        PlaylistSort.ADDED -> library.playlists.sortedByDescending { it.addedAt }
+                        PlaylistSort.NAME -> library.playlists.sortedBy { it.name.lowercase(Locale.ROOT) }
+                    }.let { items ->
+                        val term = playlistSearchQuery.trim()
+                        if (term.isEmpty()) items else items.filter {
+                            it.name.contains(term, ignoreCase = true) ||
+                                it.description.contains(term, ignoreCase = true)
+                        }
+                    }
+                    val columns = if (!playlistGrid) 1 else playlistGridColumns
+                    val rows = sorted.chunked(columns)
+                    items(rows, key = { it.first().id }) { entries ->
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            entries.forEach { entry ->
+                                PlaylistLibraryCard(entry, library.songs(entry.keys.take(12)), playlistGrid,
+                                    Modifier.weight(1f),
+                                    imported = entry.id in importedPlaylistIds,
+                                    onOpen = { playlistId = entry.id },
+                                    onPlay = { viewModel.markPlaylistPlayed(entry.id); onCollectionPlay(library.songs(entry.keys), entry.name) },
+                                    onEdit = { renameId = entry.id; nameDialog = true },
+                                    onDelete = { deleteId = entry.id })
+                            }
+                            repeat(columns - entries.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                    if (sorted.isEmpty()) item {
+                        if (playlistSearchQuery.isBlank()) PlaylistLibraryEmpty { addPlaylistOpen = true }
+                        else SectionTitle("No matching playlists")
+                    }
+                    val listened = library.listening.groupBy { it.key }
+                    val smart = listOf(
+                        "Most replayed" to library.songs(listened.entries.filter { it.value.sumOf { entry -> entry.plays } >= 2 }
+                            .sortedByDescending { it.value.sumOf { entry -> entry.plays } }.map { it.key }.take(20)),
+                        "Played to the end" to library.songs(listened.entries.filter { it.value.sumOf { entry -> entry.completions } > 0 }
+                            .sortedByDescending { it.value.sumOf { entry -> entry.completions } }.map { it.key }.take(20)),
+                        "Recently played mix" to library.songs(library.recentTracks.take(20))
+                    ).map { (title, tracks) -> title to tracks.filterNot { it.stableSongKey in library.hidden } }
+                        .filter { it.second.isNotEmpty() }
+                        .let { items ->
+                            val term = playlistSearchQuery.trim()
+                            if (term.isEmpty()) items else items.filter { it.first.contains(term, ignoreCase = true) }
+                        }
+                    if (smart.isNotEmpty()) item { SectionTitle("Smart playlists") }
+                    items(smart, key = { it.first }) { (title, tracks) ->
+                        SmartPlaylistCard(title, tracks.size, onPlay = { onCollectionPlay(tracks, title) },
+                            onSave = { viewModel.savePlaylist(title, tracks) })
                     }
                 }
                 page == OnlinePage.LIBRARY -> {
@@ -558,53 +933,34 @@ fun OnlineScreen(
                                 }
                             }
                         }
-                        LibraryFilter.PLAYLISTS -> {
-                            item {
-                                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Your playlists", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                                    Button(onClick = { addPlaylistOpen = true }) {
-                                        Icon(Icons.Default.Add, null)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Add playlist")
-                                    }
-                                }
-                            }
-                            item { OnlineSections(PlaylistSort.entries, playlistSort, PlaylistSort::label) { playlistSort = it } }
-                            val sorted = if (playlistSort == PlaylistSort.PLAYED) library.playlists.sortedByDescending { it.playedAt }
-                                else library.playlists.sortedByDescending { it.addedAt }
-                            items(sorted, key = { it.id }) { entry ->
-                                val artwork = library.songs(entry.keys.take(4))
-                                Row(
-                                    Modifier.fillMaxWidth().clickable { playlistId = entry.id }.padding(horizontal = 20.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    PlaylistMosaic(entry.artwork, artwork, 48.dp)
-                                    Spacer(Modifier.width(12.dp))
-                                    Column {
-                                        Text(entry.name, style = MaterialTheme.typography.titleMedium)
-                                        Text("${entry.keys.size} tracks", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                            if (library.playlists.isEmpty()) item { SectionTitle("Create a playlist to collect your favourites") }
-                            val listened = library.listening.groupBy { it.key }
-                            val smart = listOf(
-                                "Most replayed" to library.songs(listened.entries.filter { it.value.sumOf { entry -> entry.plays } >= 2 }
-                                    .sortedByDescending { it.value.sumOf { entry -> entry.plays } }.map { it.key }.take(20)),
-                                "Played to the end" to library.songs(listened.entries.filter { it.value.sumOf { entry -> entry.completions } > 0 }
-                                    .sortedByDescending { it.value.sumOf { entry -> entry.completions } }.map { it.key }.take(20)),
-                                "Recently played mix" to library.songs(library.recentTracks.take(20))
-                            ).map { (title, tracks) -> title to tracks.filterNot { it.stableSongKey in library.hidden } }
-                                .filter { it.second.isNotEmpty() }
-                            if (smart.isNotEmpty()) item { SectionTitle("Smart playlists") }
-                            items(smart, key = { it.first }) { (title, tracks) ->
-                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = { onCollectionPlay(tracks, title) }, modifier = Modifier.weight(1f)) {
-                                        Text("$title \u00B7 ${tracks.size} tracks")
-                                    }
-                                    TextButton(onClick = { viewModel.savePlaylist(title, tracks) }) { Text("Save") }
-                                }
-                            }
+                        LibraryFilter.DOWNLOADS -> {
+                            onlineDownloadsContent(
+                                records = downloads,
+                                wifiOnly = wifiOnlyDownloads,
+                                onToggleWifiOnly = viewModel::setWifiOnlyDownloads,
+                                selectingForDelete = selectingDownloads,
+                                selectedKeys = selectedDownloadKeys,
+                                onToggleSelectMode = {
+                                    selectingDownloads = !selectingDownloads
+                                    if (!selectingDownloads) selectedDownloadKeys = emptySet()
+                                },
+                                onToggleSelectKey = { key ->
+                                    selectedDownloadKeys = if (key in selectedDownloadKeys) {
+                                        selectedDownloadKeys - key
+                                    } else selectedDownloadKeys + key
+                                },
+                                onDeleteSelected = { keys ->
+                                    viewModel.deleteDownloads(keys)
+                                    selectedDownloadKeys = emptySet()
+                                    selectingDownloads = false
+                                },
+                                onCancelDownload = viewModel::cancelDownload,
+                                onRetryDownload = viewModel::retryDownload,
+                                onDeleteDownload = viewModel::deleteDownload,
+                                onPlaySong = onSongClick,
+                                onPlayAll = { list -> onCollectionPlay(list, "Downloads") },
+                                songMenu = { song, onPlay -> rowWithAction(song, false, onPlay) }
+                            )
                         }
                         LibraryFilter.HISTORY -> {
                             val history = library.songs(library.recentTracks)
@@ -666,6 +1022,14 @@ fun OnlineScreen(
             text = { Column { listOf(song.artist, song.album, durationLabel(song.durationMs)).filter(String::isNotBlank).forEach { Text(it) } } },
             confirmButton = { TextButton(onClick = { infoSong = null }) { Text("Done") } })
     }
+    whySong?.let { song ->
+        ResonanceExplanationDialog(
+            song = song,
+            breakdown = viewModel.explainTrack(song),
+            onDismiss = { whySong = null },
+            onNotInterested = if (song.isOnline) { { viewModel.hide(song) } } else null
+        )
+    }
 }
 
 @Composable
@@ -674,14 +1038,33 @@ private fun OnlineSongRow(
     currentKey: String?,
     playing: Boolean,
     onPlay: () -> Unit,
+    downloadRecord: OnlineDownloadRecord?,
+    onDownloadAction: () -> Unit,
     menu: @Composable () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        TrackRow(song, song.stableSongKey == currentKey, playing, onPlay,
+        TrackRow(
+            song = song,
+            isCurrentSong = song.stableSongKey == currentKey,
+            isPlaying = playing,
+            onClick = onPlay,
             onMoreClick = { expanded = true },
             detail = listOf(if (song.isOnline) "Online" else "On device", durationLabel(song.durationMs))
-                .filter(String::isNotBlank).joinToString(" \u00B7 "))
+                .filter(String::isNotBlank).joinToString(" \u00B7 "),
+            trailingAction = if (song.isDownloadPermitted()) {
+                {
+                    TrackDownloadButton(
+                        song = song,
+                        record = downloadRecord,
+                        onDownload = onDownloadAction,
+                        onCancel = onDownloadAction,
+                        onRetry = onDownloadAction,
+                        onRemove = onDownloadAction
+                    )
+                }
+            } else null
+        )
         Box(Modifier.align(Alignment.CenterEnd).padding(end = 16.dp)) {
             DropdownMenu(expanded, { expanded = false }) {
                 androidx.compose.runtime.CompositionLocalProvider(LocalDismissMenu provides { expanded = false }) { menu() }
@@ -729,7 +1112,7 @@ private fun <T> OnlineSections(entries: List<T>, selected: T, title: (T) -> Stri
 @Composable
 private fun CollectionHeader(
     collection: OnlineCollection, onRadio: () -> Unit, onFavourite: (() -> Unit)?,
-    favourite: Boolean, onPlay: () -> Unit
+    favourite: Boolean, onDownloadAlbum: (() -> Unit)? = null, onPlay: () -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
         val artwork = minOf(maxWidth * 0.72f, 260.dp)
@@ -739,11 +1122,12 @@ private fun CollectionHeader(
             Spacer(Modifier.height(18.dp))
             Text(collection.title, style = MaterialTheme.typography.headlineMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (collection.subtitle.isNotBlank()) Text(collection.subtitle, style = MaterialTheme.typography.bodyMedium)
-            Text("${collection.songs.size} tracks in results or your library", style = MaterialTheme.typography.bodySmall,
+            if (collection.kind == CollectionKind.ARTIST) Text("${collection.songs.size} known tracks", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onPlay) { Text("Play") }
-                TextButton(onClick = onRadio) { Text("Radio") }
+                Button(onClick = onPlay, enabled = collection.songs.isNotEmpty()) { Text("Play") }
+                TextButton(onClick = onRadio, enabled = collection.songs.isNotEmpty()) { Text("Radio") }
+                if (onDownloadAlbum != null) TextButton(onClick = onDownloadAlbum) { Text("Download album") }
                 if (onFavourite != null) TextButton(onClick = onFavourite) {
                     Text(if (favourite) "Unfavourite" else "Favourite")
                 }

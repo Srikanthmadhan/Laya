@@ -1,19 +1,28 @@
 package com.example.laya.ui.library
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.example.laya.data.repository.MusicRepository
 import com.example.laya.data.repository.PlaylistRepository
+import com.example.laya.data.repository.OnlineLibrary
+import com.example.laya.data.repository.OnlineLibraryRepository
+import com.example.laya.playback.player.PlaybackQueueManager
+import com.example.laya.data.local.preferences.PreferenceManager
 import com.example.laya.domain.model.Album
 import com.example.laya.domain.model.Artist
 import com.example.laya.domain.model.Playlist
 import com.example.laya.domain.model.Song
+import com.example.laya.playback.download.LayaDownloadManager
+import com.example.laya.playback.download.OnlineDownloadRecord
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -26,8 +35,11 @@ enum class LibraryTab {
     GENRES,
     FOLDERS,
     SONGS,
-    DOWNLOADS
+    DOWNLOADS,
+    FAVOURITES
 }
+
+internal enum class LibrarySource { ALL, OFFLINE, ONLINE }
 
 enum class LibrarySort {
     TITLE,
@@ -40,12 +52,27 @@ enum class LibrarySort {
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
-    private val playlistRepository: PlaylistRepository
+    private val playlistRepository: PlaylistRepository,
+    private val onlineRepository: OnlineLibraryRepository,
+    private val queue: PlaybackQueueManager,
+    private val downloadManager: LayaDownloadManager,
+    private val preferences: PreferenceManager,
+    savedState: SavedStateHandle
 ) : ViewModel() {
 
-    val selectedTab = MutableStateFlow(LibraryTab.SONGS)
-    val sortOrder = MutableStateFlow(LibrarySort.TITLE)
-    val isGridView = MutableStateFlow(false)
+    val selectedTab = savedState.getMutableStateFlow("libraryTab", LibraryTab.SONGS)
+    val sortOrder = savedState.getMutableStateFlow("librarySort", LibrarySort.TITLE)
+    val isGridView = savedState.getMutableStateFlow("libraryGrid", false)
+    internal val source = savedState.getMutableStateFlow("librarySource", LibrarySource.ALL)
+    internal val onlineLibrary = onlineRepository.library.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5_000), OnlineLibrary()
+    )
+
+    internal fun playNext(song: Song) = queue.playNext(song)
+    internal fun addToQueue(song: Song) = queue.addToQueue(song)
+    internal fun toggleOnlineFavourite(song: Song) = viewModelScope.launch {
+        onlineRepository.toggleFavourite(song)
+    }
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -84,11 +111,23 @@ class LibraryViewModel @Inject constructor(
             LibrarySort.PLAY_COUNT -> songs.sortedByDescending { it.playCount }
             LibrarySort.DURATION -> songs.sortedByDescending { it.durationMs }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val downloadedSongs: StateFlow<List<Song>> = musicRepository.getAllSongs().map { list ->
-        list.filter { it.genre == "Downloaded" || (!it.isOnline && it.path.contains("downloads")) }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    internal val onlineDownloads: StateFlow<Map<String, OnlineDownloadRecord>> = downloadManager.downloads
+    internal val wifiOnlyDownloads: StateFlow<Boolean> = preferences.preferencesFlow.map { it.wifiOnlyDownloads }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val downloadedSongs: StateFlow<List<Song>> = downloadManager.downloads.map { records ->
+        records.values.filter { it.status == com.example.laya.playback.download.OnlineDownloadStatus.COMPLETED }
+            .sortedByDescending { it.addedAt }
+            .mapNotNull { it.toDomainSong() }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    internal fun cancelDownload(songKey: String) = viewModelScope.launch { downloadManager.cancelDownloadAndWait(songKey) }
+    internal fun retryDownload(songKey: String) = viewModelScope.launch { downloadManager.retryDownload(songKey) }
+    internal fun deleteDownload(songKey: String) = viewModelScope.launch { downloadManager.deleteDownload(songKey) }
+    internal fun deleteDownloads(keys: Set<String>) = viewModelScope.launch { downloadManager.deleteDownloads(keys) }
+    internal fun setWifiOnlyDownloads(enabled: Boolean) = viewModelScope.launch { preferences.setWifiOnlyDownloads(enabled) }
 
     init {
         checkDuplicates()

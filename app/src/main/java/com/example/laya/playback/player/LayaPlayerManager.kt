@@ -17,6 +17,7 @@ import com.example.laya.data.remote.LayaMusicRepository
 import com.example.laya.data.remote.LayaOnlineTrack
 import com.example.laya.domain.model.Song
 import com.example.laya.playback.audiofx.EqualizerManager
+import com.example.laya.playback.audiofx.SoundStudioManager
 import com.example.laya.playback.service.LayaPlaybackService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +45,7 @@ class LayaPlayerManager @Inject constructor(
     @param:ApplicationContext private val context: Context,
     val queueManager: PlaybackQueueManager,
     val equalizerManager: EqualizerManager,
+    val soundStudioManager: SoundStudioManager,
     val sleepTimerManager: SleepTimerManager,
     private val musicRepository: MusicRepository,
     private val onlineLibrary: OnlineLibraryRepository,
@@ -88,11 +90,11 @@ class LayaPlayerManager @Inject constructor(
 
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            _isPlaying.value = player.isPlaying
             _isBuffering.value = player.playbackState == Player.STATE_BUFFERING
             _currentPositionMs.value = player.currentPosition
             _bufferedPosition.value = player.bufferedPosition
             _durationMs.value = player.duration.coerceAtLeast(0L)
+            _isPlaying.value = player.isPlaying
             if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) {
                 handler.removeCallbacks(positionUpdateRunnable)
                 if (player.isPlaying) handler.post(positionUpdateRunnable)
@@ -209,8 +211,10 @@ class LayaPlayerManager @Inject constructor(
         requestPlayback { queueManager.startTrack(song) }
     }
 
-    fun playCollection(songs: List<Song>, title: String) {
-        if (songs.isNotEmpty()) requestPlayback { queueManager.startContext(songs, sourceTitle = title) }
+    fun playCollection(songs: List<Song>, title: String, startIndex: Int = 0, shuffle: Boolean? = null) {
+        if (songs.isNotEmpty()) {
+            requestPlayback { queueManager.startContext(songs, startIndex = startIndex, sourceTitle = title, shuffle = shuffle) }
+        }
     }
 
     private fun requestPlayback(start: suspend () -> Unit) {

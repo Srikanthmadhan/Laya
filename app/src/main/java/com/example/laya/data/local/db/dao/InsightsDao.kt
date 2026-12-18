@@ -23,6 +23,12 @@ interface InsightsDao {
     @Query("SELECT * FROM play_events WHERE isOnline = 0 ORDER BY startTimeMs DESC")
     fun getAllEventsFlow(): Flow<List<PlayEventEntity>>
 
+    @Query("SELECT * FROM play_events WHERE startTimeMs >= :startTimeMs AND startTimeMs <= :endTimeMs ORDER BY startTimeMs DESC")
+    suspend fun getAllEventsInRange(startTimeMs: Long, endTimeMs: Long): List<PlayEventEntity>
+
+    @Query("DELETE FROM play_events")
+    suspend fun clearAllEvents()
+
     @Query("SELECT * FROM play_events WHERE isOnline = 0 AND startTimeMs >= :startTimeMs AND startTimeMs <= :endTimeMs ORDER BY startTimeMs DESC")
     suspend fun getEventsInRange(startTimeMs: Long, endTimeMs: Long): List<PlayEventEntity>
 
@@ -42,7 +48,7 @@ interface InsightsDao {
     """)
     suspend fun getRecommendationStats(since: Long): List<RecommendationPlayStats>
 
-    @Query("SELECT DISTINCT songKey FROM play_events WHERE isOnline = 0 ORDER BY startTimeMs DESC LIMIT 30")
+    @Query("SELECT songKey FROM play_events WHERE isOnline = 0 GROUP BY songKey ORDER BY MAX(startTimeMs) DESC, songKey LIMIT 120")
     suspend fun getRecentSessionSongKeys(): List<String>
 
     @Query("""

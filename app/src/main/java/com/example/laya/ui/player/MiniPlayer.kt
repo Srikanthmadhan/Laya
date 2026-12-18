@@ -54,7 +54,7 @@ import com.example.laya.ui.theme.GlassBackgroundDark
 import com.example.laya.ui.theme.GlassBackgroundLight
 import com.example.laya.ui.theme.GlassBorderDark
 import com.example.laya.ui.theme.GlassBorderLight
-import com.example.laya.ui.theme.LocalAccentColor
+import com.example.laya.ui.theme.harmonyAccent
 import com.example.laya.ui.theme.LocalReducedMotion
 import com.example.laya.ui.theme.LocalThemeConfig
 import com.example.laya.ui.theme.ThemeMode
@@ -75,8 +75,6 @@ fun MiniPlayer(
     onQueueClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val currentPositionMs by position.collectAsState()
-    val durationMs by duration.collectAsState()
     AnimatedVisibility(
         visible = song != null,
         enter = slideInVertically(initialOffsetY = { it }),
@@ -86,7 +84,7 @@ fun MiniPlayer(
         if (song == null) return@AnimatedVisibility
 
         val themeConfig = LocalThemeConfig.current
-        val accent = LocalAccentColor.current
+        val accent = harmonyAccent(song?.isOnline == true)
         val reducedMotion = LocalReducedMotion.current
         val view = LocalView.current
 
@@ -118,8 +116,6 @@ fun MiniPlayer(
             }
         }
 
-        val progress = if (durationMs > 0) (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -143,14 +139,11 @@ fun MiniPlayer(
                 )
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Thin progress line on top of mini player
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp),
-                    color = accent,
-                    trackColor = Color.Transparent
+                // Thin progress line isolated in its own composable so 300ms ticks skip MiniPlayer body.
+                MiniPlayerProgressBar(
+                    position = position,
+                    duration = duration,
+                    accent = accent
                 )
 
                 Row(
@@ -191,7 +184,7 @@ fun MiniPlayer(
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             onToggleLike()
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(width = 40.dp, height = 48.dp)
                     ) {
                         Icon(
                             imageVector = if (song.isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -207,7 +200,7 @@ fun MiniPlayer(
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             onQueueClick()
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(width = 40.dp, height = 48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.QueueMusic,
@@ -223,7 +216,7 @@ fun MiniPlayer(
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             onPlayPause()
                         },
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(width = 42.dp, height = 48.dp)
                     ) {
                         if (isBuffering) CircularProgressIndicator(
                             modifier = Modifier.size(24.dp),
@@ -242,7 +235,7 @@ fun MiniPlayer(
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             onSkipNext()
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(width = 40.dp, height = 48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.SkipNext,
@@ -255,4 +248,23 @@ fun MiniPlayer(
             }
         }
     }
+}
+
+@Composable
+private fun MiniPlayerProgressBar(
+    position: kotlinx.coroutines.flow.StateFlow<Long>,
+    duration: kotlinx.coroutines.flow.StateFlow<Long>,
+    accent: Color
+) {
+    val currentPositionMs by position.collectAsState()
+    val durationMs by duration.collectAsState()
+    val progress = if (durationMs > 0) (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    LinearProgressIndicator(
+        progress = { progress },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.dp),
+        color = accent,
+        trackColor = Color.Transparent
+    )
 }

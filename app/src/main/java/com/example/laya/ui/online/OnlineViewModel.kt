@@ -33,7 +33,13 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
+import com.example.laya.data.local.preferences.PreferenceManager
+import com.example.laya.playback.download.DownloadEnqueueOutcome
+import com.example.laya.playback.download.LayaDownloadManager
+import com.example.laya.playback.download.OnlineDownloadRecord
 import com.example.laya.playback.player.LayaPlayerManager
+import com.example.laya.recommendation.ResonanceRepository
+import com.example.laya.recommendation.ResonanceSignalBreakdown
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -56,6 +62,8 @@ data class OnlineSearchState(
     val localLoading: Boolean = false,
     val localFailed: Boolean = false,
     val connectionMessage: String? = null,
+    val albums: List<com.example.laya.data.remote.LayaAlbum> = emptyList(),
+    val artists: List<com.example.laya.data.remote.LayaArtist> = emptyList()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -66,20 +74,33 @@ class OnlineViewModel @Inject constructor(
     private val libraryRepository: OnlineLibraryRepository,
     private val musicRepository: MusicRepository,
     private val discovery: OnlineDiscovery,
+    private val resonance: ResonanceRepository,
     private val savedState: SavedStateHandle,
-    private val player: LayaPlayerManager
+    private val player: LayaPlayerManager,
+    private val downloadManager: LayaDownloadManager,
+    private val preferences: PreferenceManager
 ) : ViewModel() {
+    private val refreshTrigger = MutableStateFlow(0)
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val _state = MutableStateFlow(OnlineSearchState(offline = !hasNetwork()))
     val state = _state.asStateFlow()
     val currentSong = player.currentSong
     val isPlaying = player.isPlaying
     internal val library = libraryRepository.library.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OnlineLibrary())
-    internal val discoveryShelves = combine(library, state.map { it.offline }.distinctUntilChanged()) { data, offline ->
-        data to offline
-    }.distinctUntilChangedBy { (data, offline) ->
-        listOf(data.recentTracks.firstOrNull(), data.favourites.take(3), data.hidden, offline)
-    }.mapLatest { (data, offline) ->
+    internal val downloads = downloadManager.downloads
+    internal val wifiOnlyDownloads = preferences.preferencesFlow.map { it.wifiOnlyDownloads }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    internal val discoveryShelves = combine(
+        library,
+        state.map { it.offline }.distinctUntilChanged(),
+        resonance.resetVersion,
+        resonance.personalizationEnabled,
+        refreshTrigger
+    ) { data, offline, _, _, refresh ->
+        Triple(data, offline, refresh)
+    }.distinctUntilChangedBy { (data, offline, refresh) ->
+        listOf(data.recentTracks.firstOrNull(), data.favourites.take(3), data.hidden, offline, refresh)
+    }.mapLatest { (data, offline, _) ->
         if (offline) emptyList<DiscoveryShelf>() else discovery.shelves(data)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -117,12 +138,22 @@ class OnlineViewModel @Inject constructor(
     internal val queue = player.queueManager.onlineQueue
     internal fun queuedSong(key: String) = player.queueManager.onlineSong(key)
     internal fun resumeQueue() = player.resumeMode(online = true)
+    internal fun explainTrack(song: Song): ResonanceSignalBreakdown? = resonance.explainTrack(song.stableSongKey)
+    internal fun refreshDiscovery() { refreshTrigger.value++ }
     internal fun favourite(song: Song) = write {
-        if (song.isOnline) libraryRepository.toggleFavourite(song)
-        else musicRepository.toggleLike(song.stableSongKey)
+        if (song.isOnline) {
+            libraryRepository.toggleFavourite(song)
+            if (!song.isLiked) resonance.recordExplicitFeedback(song, favourite = true)
+        } else {
+            musicRepository.toggleLike(song.stableSongKey)
+            if (!song.isLiked) resonance.recordExplicitFeedback(song, favourite = true)
+        }
     }
     internal fun favouriteArtist(name: String, songs: List<Song>) = write { libraryRepository.toggleFavouriteArtist(name, songs) }
-    internal fun hide(song: Song) = player.queueManager.hideOnlineTrack(song)
+    internal fun hide(song: Song) {
+        player.queueManager.hideOnlineTrack(song)
+        refreshTrigger.value++
+    }
     internal fun unhide(key: String) = write { libraryRepository.setNotInterested(key, false) }
     internal fun radio(songs: List<Song>, title: String) = player.startOnlineRadio(songs, title)
     internal fun savePlaylist(name: String, songs: List<Song>, description: String = "", artwork: String? = null) =
@@ -131,13 +162,17 @@ class OnlineViewModel @Inject constructor(
         write { libraryRepository.editPlaylist(id, name, description, artwork) }
     internal fun addSongsToPlaylist(id: String, tracks: List<Song>) = write {
         val added = libraryRepository.appendAll(id, tracks)
+        tracks.forEach { resonance.recordExplicitFeedback(it, playlistAdd = true) }
         _message.value = if (added == 0) "Those tracks are already in the playlist" else "$added tracks added"
     }
     internal fun removeSongs(id: String, keys: Set<String>) = write { libraryRepository.removeAll(id, keys) }
     internal fun reorderPlaylist(id: String, keys: List<String>) = write { libraryRepository.reorder(id, keys) }
     internal fun markPlaylistPlayed(id: String) = write { libraryRepository.markPlaylistPlayed(id) }
     internal fun enqueuePlaylist(tracks: List<Song>) = player.queueManager.addOnlinePlaylistToQueue(tracks)
-    internal fun addToPlaylist(playlist: String, song: Song) = write { libraryRepository.append(playlist, song) }
+    internal fun addToPlaylist(playlist: String, song: Song) = write {
+        libraryRepository.append(playlist, song)
+        resonance.recordExplicitFeedback(song, playlistAdd = true)
+    }
     internal fun createPlaylist(name: String, song: Song? = null) = write { libraryRepository.createPlaylist(name, song) }
     internal fun renamePlaylist(id: String, name: String) = write { libraryRepository.renamePlaylist(id, name) }
     internal fun removePlaylist(id: String) = write { libraryRepository.deletePlaylist(id) }
@@ -252,7 +287,7 @@ class OnlineViewModel @Inject constructor(
         val version = ++generation
         request = viewModelScope.launch {
             if (debounce) delay(400)
-            val result = repository.searchSongs(initial.query.trim(), page)
+            val result = repository.searchCatalogue(initial.query.trim(), page)
             ensureActive()
             if (version != generation) return@launch
             val current = _state.value
@@ -260,10 +295,15 @@ class OnlineViewModel @Inject constructor(
             _state.value = result.fold(
                 onSuccess = { response ->
                     val songs = (current.songs + response.songs).distinctBy(Song::stableSongKey)
+                    val albums = (current.albums + response.albums).distinctBy { it.id }
+                    val artists = (current.artists + response.artists).distinctBy { it.id }
                     current.copy(
                         songs = songs,
+                        albums = albums,
+                        artists = artists,
+                        failed = response.albumSearchFailed,
                         loading = false,
-                        nextPage = (page + 1).takeIf { response.hasMore && songs.size > current.songs.size }
+                        nextPage = if (response.albumSearchFailed) page else (page + 1).takeIf { response.hasMore && (songs.size > current.songs.size || albums.size > current.albums.size) }
                     )
                 },
                 onFailure = {
@@ -275,8 +315,44 @@ class OnlineViewModel @Inject constructor(
         }
     }
 
+    internal suspend fun fetchAlbum(collection: OnlineCollection) = repository.albumDetails(collection.albumId, collection.songs.firstOrNull(), collection.seedTrackKey)
+    internal suspend fun fetchArtist(collection: OnlineCollection, sort: com.example.laya.data.remote.ArtistSongSort) =
+        repository.artistProfile(collection.artistId, collection.title, collection.seedTrackKey ?: collection.songs.firstOrNull()?.stableSongKey, sort)
+    internal suspend fun loadMoreArtistSongs(profile: com.example.laya.data.remote.LayaArtistProfile) =
+        repository.loadMoreArtistSongs(profile)
+    internal suspend fun fetchCataloguePlaylist(playlistId: String) =
+        repository.cataloguePlaylistDetails(playlistId)
+
     fun playNext(song: Song) = player.queueManager.playNext(song)
     fun addToQueue(song: Song) = player.queueManager.addToQueue(song)
+
+    internal fun setWifiOnlyDownloads(enabled: Boolean) = viewModelScope.launch {
+        preferences.setWifiOnlyDownloads(enabled)
+    }
+
+    internal fun downloadSong(song: Song) = write {
+        _message.value = when (downloadManager.enqueueSong(song)) {
+            DownloadEnqueueOutcome.ENQUEUED -> "Downloading \"${song.title}\""
+            DownloadEnqueueOutcome.ALREADY_DOWNLOADED -> "Already downloaded"
+            DownloadEnqueueOutcome.ALREADY_IN_PROGRESS -> "Download already in progress"
+            DownloadEnqueueOutcome.NOT_PERMITTED -> "Download is not permitted for this track"
+        }
+    }
+
+    internal fun downloadCollection(songs: List<Song>, label: String) = write {
+        val summary = downloadManager.enqueueCollection(songs)
+        _message.value = when {
+            summary.enqueued > 0 -> "Downloading ${summary.enqueued} track(s) from $label"
+            summary.alreadyDownloaded > 0 && summary.alreadyInProgress == 0 -> "$label is already downloaded"
+            summary.alreadyInProgress > 0 -> "Downloads already in progress"
+            else -> "No downloadable tracks available"
+        }
+    }
+
+    internal fun cancelDownload(songKey: String) = write { downloadManager.cancelDownloadAndWait(songKey) }
+    internal fun retryDownload(songKey: String) = write { downloadManager.retryDownload(songKey) }
+    internal fun deleteDownload(songKey: String) = write { downloadManager.deleteDownload(songKey) }
+    internal fun deleteDownloads(keys: Set<String>) = write { downloadManager.deleteDownloads(keys) }
 
     override fun onCleared() {
         if (observingNetwork) connectivity.unregisterNetworkCallback(networkCallback)

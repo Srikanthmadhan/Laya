@@ -1,9 +1,16 @@
-﻿package com.example.laya
+package com.example.laya
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.Build
+import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -26,11 +33,20 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PlaylistInsightsUiTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test
     fun artistFilterPlaysOnlyItsTracksInPlaylistOrder() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        if (InstrumentationRegistry.getArguments().getString("capturePlaylistScreens") == "true" &&
+            Build.VERSION.SDK_INT >= 27) {
+            val fixture = compose.activity
+            instrumentation.runOnMainSync {
+                fixture.setShowWhenLocked(true)
+                fixture.setTurnScreenOn(true)
+            }
+        }
         val db = Room.inMemoryDatabaseBuilder(context, LayaDatabase::class.java).build()
         try {
             val model = PlaylistMigrationViewModel(PlaylistImports(context, db, OnlineLibraryRepository(db),
@@ -46,8 +62,12 @@ class PlaylistInsightsUiTest {
                 }
             }
             compose.waitUntil(5_000) { compose.onAllNodes(hasText("Track entries")).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("playlist-insights").performScrollToNode(hasText("Artist One", substring = true))
-            compose.onNodeWithText("Artist One", substring = true).performClick()
+            compose.onNodeWithText("Import").assertDoesNotExist()
+            capture(context, "playlist-insights-overview")
+            compose.onNodeWithText("Music").performClick()
+            compose.onNodeWithTag("playlist-insights").performScrollToNode(hasText("1. Artist One"))
+            capture(context, "playlist-insights-music")
+            compose.onNodeWithText("1. Artist One").performClick()
             compose.waitUntil(5_000) { compose.onAllNodes(hasText("Song Three")).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Song Two").assertDoesNotExist()
             compose.onNodeWithText("Song One").assertIsDisplayed()
@@ -55,6 +75,14 @@ class PlaylistInsightsUiTest {
             compose.runOnIdle { assertEquals(listOf(first, third), played) }
         } finally {
             db.close()
+        }
+    }
+
+    private fun capture(context: Context, name: String) {
+        if (InstrumentationRegistry.getArguments().getString("capturePlaylistScreens") != "true") return
+        val directory = java.io.File(context.cacheDir, "playlist-verification").apply { mkdirs() }
+        java.io.File(directory, "$name.png").outputStream().use { output ->
+            check(compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, output))
         }
     }
 }

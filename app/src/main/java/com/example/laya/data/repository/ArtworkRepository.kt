@@ -12,8 +12,10 @@ import com.example.laya.R
 import com.example.laya.data.local.db.dao.MissingArtworkDao
 import com.example.laya.data.local.db.entity.MissingArtworkEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -39,7 +41,7 @@ open class ArtworkRepository(
 
     private val context: Context? get() = contextProvider?.invoke()
 
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val missingKeys = Collections.synchronizedSet(mutableSetOf<String>())
     private var cachedPlaceholderBytes: ByteArray? = null
 
@@ -48,7 +50,9 @@ open class ArtworkRepository(
             try {
                 val dbMissing = missingArtworkDao.getAllMissingKeys()
                 missingKeys.addAll(dbMissing)
-            } catch (_: Throwable) {}
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {}
         }
     }
 
@@ -61,7 +65,9 @@ open class ArtworkRepository(
             scope.launch {
                 try {
                     missingArtworkDao.insertMissingKey(MissingArtworkEntity(trackKey))
-                } catch (_: Throwable) {}
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {}
             }
         }
     }
@@ -71,7 +77,9 @@ open class ArtworkRepository(
             scope.launch {
                 try {
                     missingArtworkDao.removeMissingKey(trackKey)
-                } catch (_: Throwable) {}
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {}
             }
         }
     }

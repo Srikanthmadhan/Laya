@@ -82,7 +82,7 @@ internal fun AudioEffectsDialog(equalizer: EqualizerManager, dismiss: () -> Unit
 }
 
 @Composable
-private fun PlaybackWaveform(session: Int) {
+internal fun PlaybackWaveform(session: Int) {
     val samples = remember(session) { mutableStateOf(ByteArray(0)) }
     var available by remember(session) { mutableStateOf(true) }
     LifecycleStartEffect(session) {

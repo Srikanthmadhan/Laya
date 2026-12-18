@@ -1,0 +1,23 @@
+SADIE II Database: D1 Head-Related Impulse Responses
+Copyright 2018, University of York.
+Measurements by Cal Armstrong, Lewis Thresh and Gavin Kearney, The Audio Lab,
+Department of Electronic Engineering, University of York, United Kingdom.
+
+Derived from D1_48K_24bit_256tap_FIR_SOFA.sofa:
+https://sofacoustics.org/data/database/sadie/D1_48K_24bit_256tap_FIR_SOFA.sofa
+https://www.york.ac.uk/sadie-project/database.html
+https://doi.org/10.3390/app8112029
+
+The source SOFA file declares the Apache License, Version 2.0. See the
+accompanying LICENSE-APACHE-2.0.txt.
+
+Laya selected the 1.2 metre measurements at zero elevation and azimuths
++/-15, 30, 45 and 60 degrees. Both measured ear channels and all 256 time
+samples are encoded as IEEE 754 32-bit floats in sadie-d1.bin. The source
+Data.Delay was zero for both ears. The asset also records a 100-sample
+nominal dry alignment reference for the 48 kHz responses.
+
+Source SHA-256:
+e6c72a84dd947b5ef75438ab96a9c2a32ed10f033472b9c4c11a49aff00a8a31
+Asset SHA-256:
+92e22392af1a457c74772764c34c6b0bb7160a1485fc26ca53c572f9be51ef98

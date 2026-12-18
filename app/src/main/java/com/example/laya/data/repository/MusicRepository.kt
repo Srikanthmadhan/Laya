@@ -16,6 +16,7 @@ import com.example.laya.playback.player.LayaDiagnostics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -36,7 +37,7 @@ class MusicRepository @Inject constructor(
     internal fun libraryChanges() = mediaStoreScanner.changes()
 
     fun getAllSongs(): Flow<List<Song>> =
-        songDao.getAllSongsFlow().map { list -> list.map { it.toDomain() } }
+        songDao.getAllSongsFlow().map { list -> list.map { it.toDomain() } }.flowOn(Dispatchers.Default)
 
     fun getSongByKey(key: String): Flow<Song?> =
         songDao.getSongByKeyFlow(key).map { it?.toDomain() }
@@ -76,7 +77,7 @@ class MusicRepository @Inject constructor(
                     key = key
                 )
             }.sortedBy { it.title.lowercase() }
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getRecentlyPlayedAlbums(limit: Int = 20): Flow<List<Album>> =
         songDao.getRecentlyPlayed(100).map { songs ->
@@ -100,7 +101,7 @@ class MusicRepository @Inject constructor(
                 }
             }
             result
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getRecentlyAddedAlbums(limit: Int = 20): Flow<List<Album>> =
         songDao.getRecentlyAdded(100).map { songs ->
@@ -124,7 +125,7 @@ class MusicRepository @Inject constructor(
                 }
             }
             result
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getMostPlayedAlbums(limit: Int = 20): Flow<List<Album>> =
         songDao.getAllSongsFlow().map { songs ->
@@ -150,7 +151,7 @@ class MusicRepository @Inject constructor(
                 .sortedByDescending { it.first }
                 .map { it.second }
                 .take(limit)
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getFavoriteAlbums(limit: Int = 20): Flow<List<Album>> =
         songDao.getLikedSongsFlow().map { songs ->
@@ -174,12 +175,12 @@ class MusicRepository @Inject constructor(
                 }
             }
             result
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getMadeForYouAlbums(limit: Int = 20): Flow<List<Album>> =
         getAlbums().map { albums ->
             albums.shuffled().take(limit)
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getAlbumByKey(key: String): Flow<Album?> =
         songDao.getAllSongsFlow().map { songs ->
@@ -200,7 +201,7 @@ class MusicRepository @Inject constructor(
                     key = key
                 )
             }
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getSongsByAlbumKey(key: String): Flow<List<Song>> =
         songDao.getAllSongsFlow().map { songs ->
@@ -208,7 +209,7 @@ class MusicRepository @Inject constructor(
                 Album.generateKey(it.albumId, it.album, it.artist) == key
             }.sortedWith(compareBy({ it.trackNumber }, { it.title }))
                 .map { it.toDomain() }
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getSimilarAlbums(albumKey: String): Flow<List<Album>> =
         getAlbums().map { allAlbums ->
@@ -259,10 +260,10 @@ class MusicRepository @Inject constructor(
                     key = key
                 )
             }.sortedBy { it.name.lowercase() }
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getArtistByKey(key: String): Flow<Artist?> =
-        getArtists().map { list -> list.find { it.key == key } }
+        getArtists().map { list -> list.find { it.key == key } }.flowOn(Dispatchers.Default)
 
     fun getSongsByArtistKey(key: String): Flow<List<Song>> =
         songDao.getAllSongsFlow().map { songs ->
@@ -270,7 +271,7 @@ class MusicRepository @Inject constructor(
                 val parsed = ArtistCreditParser.parse(entity.artist, entity.title)
                 parsed.any { it.key == key || (entity.artistId > 0 && "id_${entity.artistId}" == key) }
             }.map { it.toDomain() }
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getPopularSongsByArtist(key: String, limit: Int = 5): Flow<List<Song>> =
         songDao.getAllSongsFlow().map { songs ->
@@ -280,7 +281,7 @@ class MusicRepository @Inject constructor(
             }.sortedByDescending { it.playCount }
             .take(limit)
             .map { it.toDomain() }
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getAlbumsByArtist(key: String): Flow<List<Album>> =
         songDao.getAllSongsFlow().map { songs ->
@@ -300,7 +301,7 @@ class MusicRepository @Inject constructor(
                     year = first.year
                 )
             }.sortedByDescending { it.year }
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getAppearsOnByArtist(key: String): Flow<List<Song>> =
         songDao.getAllSongsFlow().map { songs ->
@@ -308,12 +309,12 @@ class MusicRepository @Inject constructor(
                 val parsed = ArtistCreditParser.parse(entity.artist, entity.title)
                 parsed.any { (it.key == key || (entity.artistId > 0 && "id_${entity.artistId}" == key)) && !it.isPrimary }
             }.map { it.toDomain() }
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getGenres(): Flow<List<String>> =
         songDao.getAllSongsFlow().map { songs ->
             songs.map { it.genre }.filter { it.isNotBlank() && it != "Unknown" }.distinct().sorted()
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getFolders(): Flow<List<String>> =
         songDao.getAllSongsFlow().map { songs ->
@@ -321,7 +322,7 @@ class MusicRepository @Inject constructor(
                 val f = File(it.path).parent
                 if (!f.isNullOrBlank()) f else null
             }.distinct().sorted()
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getSongsByAlbum(album: String): Flow<List<Song>> =
         songDao.getSongsByAlbum(album).map { list -> list.map { it.toDomain() } }
@@ -336,7 +337,7 @@ class MusicRepository @Inject constructor(
         songDao.getAllSongsFlow().map { songs ->
             songs.filter { File(it.path).parent?.equals(folder, ignoreCase = true) == true }
                 .map { it.toDomain() }
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun getMostPlayed(limit: Int = 50): Flow<List<Song>> =
         songDao.getMostPlayed(limit).map { list -> list.map { it.toDomain() } }

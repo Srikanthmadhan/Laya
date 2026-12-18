@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,15 +42,20 @@ fun TrackRow(
     modifier: Modifier = Modifier,
     index: Int? = null,
     hasLyrics: Boolean = false,
-    detail: String = ""
+    detail: String = "",
+    trailingAction: (@Composable () -> Unit)? = null
 ) {
     val accent = LocalAccentColor.current
     val view = LocalView.current
+    val isEnabled = song.isAvailable
+    val effectiveDetail = if (isEnabled) detail else listOf("Unavailable", detail).filter(String::isNotBlank).joinToString(" \u00B7 ")
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(if (isEnabled) 1f else 0.45f)
             .combinedClickable(
+                enabled = isEnabled,
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     onClick()
@@ -109,9 +115,9 @@ fun TrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (detail.isNotBlank()) {
+            if (effectiveDetail.isNotBlank()) {
                 Text(
-                    text = detail,
+                    text = effectiveDetail,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
@@ -137,6 +143,8 @@ fun TrackRow(
                     modifier = Modifier.size(16.dp).padding(end = 4.dp)
                 )
             }
+
+            trailingAction?.invoke()
 
             IconButton(
                 onClick = {

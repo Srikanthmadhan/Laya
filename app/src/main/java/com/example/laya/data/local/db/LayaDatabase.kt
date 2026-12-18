@@ -12,6 +12,7 @@ import com.example.laya.data.local.db.dao.LyricsDao
 import com.example.laya.data.local.db.dao.MissingArtworkDao
 import com.example.laya.data.local.db.dao.PlaylistDao
 import com.example.laya.data.local.db.dao.QueueDao
+import com.example.laya.data.local.db.dao.ResonanceDao
 import com.example.laya.data.local.db.dao.SongDao
 import com.example.laya.data.local.db.entity.BookmarkEntity
 import com.example.laya.data.local.db.entity.LyricsEntity
@@ -22,6 +23,8 @@ import com.example.laya.data.local.db.entity.PlaylistEntity
 import com.example.laya.data.local.db.entity.PlaylistSongCrossRef
 import com.example.laya.data.local.db.entity.QueueItemEntity
 import com.example.laya.data.local.db.entity.QueueStateEntity
+import com.example.laya.data.local.db.entity.ResonanceBanditEntity
+import com.example.laya.data.local.db.entity.ResonanceEventEntity
 import com.example.laya.data.local.db.entity.SongEntity
 
 @Database(
@@ -37,9 +40,11 @@ import com.example.laya.data.local.db.entity.SongEntity
         BookmarkEntity::class,
         MissingArtworkEntity::class,
         OnlineStateEntity::class,
-        OnlineHour::class
+        OnlineHour::class,
+        ResonanceEventEntity::class,
+        ResonanceBanditEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class LayaDatabase : RoomDatabase() {
@@ -52,4 +57,5 @@ abstract class LayaDatabase : RoomDatabase() {
     abstract fun queueDao(): QueueDao
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun missingArtworkDao(): MissingArtworkDao
+    abstract fun resonanceDao(): ResonanceDao
 }

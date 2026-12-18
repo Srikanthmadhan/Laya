@@ -1,13 +1,12 @@
 package com.example.laya.ui.navigation
 
+import android.net.Uri
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Search
@@ -23,17 +22,28 @@ sealed class BottomTab(
     data object Home : BottomTab("tab_home", "Home", Icons.Filled.Home, Icons.Outlined.Home)
     data object Search : BottomTab("tab_search", "Search", Icons.Filled.Search, Icons.Outlined.Search)
     data object Library : BottomTab("tab_library", "Library", Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic)
-    data object Online : BottomTab("tab_online", "Online", Icons.Filled.Cloud, Icons.Outlined.Cloud)
     data object Insights : BottomTab("tab_insights", "Insights", Icons.Filled.BarChart, Icons.Outlined.BarChart)
 
     companion object {
         val destinations: List<BottomTab>
-            get() = listOf(Home, Search, Online, Library, Insights)
+            get() = listOf(Home, Search, Library, Insights)
     }
 }
 
 sealed class NavRoute(val route: String) {
+    data object LegacyOnline : NavRoute("tab_online")
+    data object OnlineLibrary : NavRoute("online-library")
+    data object OnlinePlaylist : NavRoute("online-playlist/{playlistId}") {
+        fun createRoute(id: String) = "online-playlist/${Uri.encode(id)}"
+    }
+    data object OnlineCollection : NavRoute("online-collection/{kind}/{collectionKey}") {
+        fun createRoute(kind: String, key: String) = "online-collection/$kind/${Uri.encode(key)}"
+    }
     data object Settings : NavRoute("settings")
+    data object SoundStudio : NavRoute("sound_studio")
+    data object RecapStudio : NavRoute("recap_studio/{source}") {
+        fun createRoute(source: String) = "recap_studio/${Uri.encode(source)}"
+    }
     data object Duplicates : NavRoute("duplicates")
     data object IconAudit : NavRoute("icon_audit")
 

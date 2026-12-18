@@ -14,6 +14,8 @@ import com.example.laya.domain.model.Song
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,120 +78,127 @@ class DetailViewModel @Inject constructor(
     val albumCount: StateFlow<Int> = _albumCount.asStateFlow()
 
     private var currentType: DetailType? = null
+    private var loadJob: Job? = null
 
     fun load(type: DetailType) {
+        if (currentType == type && loadJob?.isActive == true) return
         currentType = type
-        viewModelScope.launch {
-            when (type) {
-                is DetailType.AlbumDetail -> {
-                    musicRepository.getAlbumByKey(type.albumKey).collect { album ->
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            coroutineScope {
+                launch {
+                    when (type) {
+                        is DetailType.AlbumDetail -> {
+                            musicRepository.getAlbumByKey(type.albumKey).collect { album ->
+                                if (album != null) {
+                                    _detailTitle.value = album.title
+                                    _detailSubtitle.value = album.artist
+                                    _artworkUri.value = album.artworkUri
+                                    _year.value = album.year
+                                }
+                            }
+                        }
+                        is DetailType.ArtistDetail -> {
+                            musicRepository.getArtistByKey(type.artistKey).collect { artist ->
+                                if (artist != null) {
+                                    _detailTitle.value = artist.name
+                                    _detailSubtitle.value = "${artist.songCount} songs • ${artist.albumCount} albums"
+                                    _albumCount.value = artist.albumCount
+                                    _artworkUri.value = artist.artworkUri
+                                }
+                            }
+                        }
+                        is DetailType.PlaylistDetail -> {
+                            playlistRepository.getPlaylistById(type.playlistId).collect { pl ->
+                                if (pl != null) {
+                                    _detailTitle.value = pl.name
+                                    _detailSubtitle.value = "Playlist"
+                                    _artworkUri.value = pl.customCoverUri
+                                }
+                            }
+                        }
+                        is DetailType.GenreDetail -> {
+                            _detailTitle.value = type.genreName
+                            _detailSubtitle.value = "Genre"
+                        }
+                        is DetailType.FolderDetail -> {
+                            _detailTitle.value = type.folderPath.substringAfterLast(File.separatorChar).substringAfterLast('/')
+                            _detailSubtitle.value = "Folder"
+                        }
+                    }
+                }
+
+                // Collect tracks
+                launch {
+                    when (type) {
+                        is DetailType.AlbumDetail -> {
+                            musicRepository.getSongsByAlbumKey(type.albumKey).collect { songs ->
+                                _tracks.value = songs
+                                if (_artworkUri.value == null && songs.isNotEmpty()) {
+                                    _artworkUri.value = songs.first().artworkUri
+                                }
+                            }
+                        }
+                        is DetailType.ArtistDetail -> {
+                            musicRepository.getSongsByArtistKey(type.artistKey).collect { songs ->
+                                _tracks.value = songs
+                            }
+                        }
+                        is DetailType.PlaylistDetail -> {
+                            playlistRepository.getPlaylistSongs(type.playlistId).collect { songs ->
+                                _tracks.value = songs
+                                if (_artworkUri.value == null && songs.isNotEmpty()) {
+                                    _artworkUri.value = songs.first().artworkUri
+                                }
+                            }
+                        }
+                        is DetailType.GenreDetail -> {
+                            musicRepository.getSongsByGenre(type.genreName).collect { songs ->
+                                _tracks.value = songs
+                            }
+                        }
+                        is DetailType.FolderDetail -> {
+                            musicRepository.getSongsByFolder(type.folderPath).collect { songs ->
+                                _tracks.value = songs
+                            }
+                        }
+                    }
+                }
+
+                // Collect Similar Albums and More by Artist
+                if (type is DetailType.AlbumDetail) {
+                    launch {
+                        musicRepository.getSimilarAlbums(type.albumKey).collect {
+                            _similarAlbums.value = it
+                        }
+                    }
+                    launch {
+                        val album = musicRepository.getAlbumByKey(type.albumKey).first()
                         if (album != null) {
-                            _detailTitle.value = album.title
-                            _detailSubtitle.value = album.artist
-                            _artworkUri.value = album.artworkUri
-                            _year.value = album.year
+                            musicRepository.getMoreByArtist(album.artist, type.albumKey).collect {
+                                _moreByArtist.value = it
+                            }
                         }
                     }
                 }
-                is DetailType.ArtistDetail -> {
-                    musicRepository.getArtistByKey(type.artistKey).collect { artist ->
-                        if (artist != null) {
-                            _detailTitle.value = artist.name
-                            _detailSubtitle.value = "${artist.songCount} songs • ${artist.albumCount} albums"
-                            _albumCount.value = artist.albumCount
-                            _artworkUri.value = artist.artworkUri
-                        }
-                    }
-                }
-                is DetailType.PlaylistDetail -> {
-                    playlistRepository.getPlaylistById(type.playlistId).collect { pl ->
-                        if (pl != null) {
-                            _detailTitle.value = pl.name
-                            _detailSubtitle.value = "Playlist"
-                            _artworkUri.value = pl.customCoverUri
-                        }
-                    }
-                }
-                is DetailType.GenreDetail -> {
-                    _detailTitle.value = type.genreName
-                    _detailSubtitle.value = "Genre"
-                }
-                is DetailType.FolderDetail -> {
-                    _detailTitle.value = type.folderPath.substringAfterLast(File.separatorChar).substringAfterLast('/')
-                    _detailSubtitle.value = "Folder"
-                }
-            }
-        }
 
-        // Collect tracks
-        viewModelScope.launch {
-            when (type) {
-                is DetailType.AlbumDetail -> {
-                    musicRepository.getSongsByAlbumKey(type.albumKey).collect { songs ->
-                        _tracks.value = songs
-                        if (_artworkUri.value == null && songs.isNotEmpty()) {
-                            _artworkUri.value = songs.first().artworkUri
+                // Collect Artist Shelves (Popular, Albums, Appears On)
+                if (type is DetailType.ArtistDetail) {
+                    launch {
+                        musicRepository.getPopularSongsByArtist(type.artistKey, limit = 5).collect {
+                            _popularTracks.value = it
                         }
                     }
-                }
-                is DetailType.ArtistDetail -> {
-                    musicRepository.getSongsByArtistKey(type.artistKey).collect { songs ->
-                        _tracks.value = songs
-                    }
-                }
-                is DetailType.PlaylistDetail -> {
-                    playlistRepository.getPlaylistSongs(type.playlistId).collect { songs ->
-                        _tracks.value = songs
-                        if (_artworkUri.value == null && songs.isNotEmpty()) {
-                            _artworkUri.value = songs.first().artworkUri
+                    launch {
+                        musicRepository.getAlbumsByArtist(type.artistKey).collect {
+                            _artistAlbums.value = it
                         }
                     }
-                }
-                is DetailType.GenreDetail -> {
-                    musicRepository.getSongsByGenre(type.genreName).collect { songs ->
-                        _tracks.value = songs
+                    launch {
+                        musicRepository.getAppearsOnByArtist(type.artistKey).collect {
+                            _appearsOnTracks.value = it
+                        }
                     }
-                }
-                is DetailType.FolderDetail -> {
-                    musicRepository.getSongsByFolder(type.folderPath).collect { songs ->
-                        _tracks.value = songs
-                    }
-                }
-            }
-        }
-
-        // Collect Similar Albums and More by Artist
-        if (type is DetailType.AlbumDetail) {
-            viewModelScope.launch {
-                musicRepository.getSimilarAlbums(type.albumKey).collect {
-                    _similarAlbums.value = it
-                }
-            }
-            viewModelScope.launch {
-                val album = musicRepository.getAlbumByKey(type.albumKey).first()
-                if (album != null) {
-                    musicRepository.getMoreByArtist(album.artist, type.albumKey).collect {
-                        _moreByArtist.value = it
-                    }
-                }
-            }
-        }
-
-        // Collect Artist Shelves (Popular, Albums, Appears On)
-        if (type is DetailType.ArtistDetail) {
-            viewModelScope.launch {
-                musicRepository.getPopularSongsByArtist(type.artistKey, limit = 5).collect {
-                    _popularTracks.value = it
-                }
-            }
-            viewModelScope.launch {
-                musicRepository.getAlbumsByArtist(type.artistKey).collect {
-                    _artistAlbums.value = it
-                }
-            }
-            viewModelScope.launch {
-                musicRepository.getAppearsOnByArtist(type.artistKey).collect {
-                    _appearsOnTracks.value = it
                 }
             }
         }

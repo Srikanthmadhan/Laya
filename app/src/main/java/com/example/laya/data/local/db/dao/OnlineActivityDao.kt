@@ -31,6 +31,9 @@ internal interface OnlineActivityDao {
 
     @Upsert
     suspend fun upsert(hour: OnlineHour)
+
+    @Query("DELETE FROM online_hours")
+    suspend fun clearAllHours()
 }
 
 private const val DAILY = """

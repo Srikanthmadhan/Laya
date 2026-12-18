@@ -10,12 +10,22 @@ import kotlinx.coroutines.CancellationException
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.laya.data.local.backup.BackupRestoreManager
+import com.example.laya.data.local.db.dao.InsightsDao
 import com.example.laya.data.local.preferences.AppPreferences
 import com.example.laya.data.local.preferences.PlayerLayout
 import com.example.laya.data.local.preferences.PreferenceManager
 import com.example.laya.data.local.preferences.StreamingQuality
+import com.example.laya.data.repository.LyricsRepository
 import com.example.laya.data.repository.OnlineLibraryRepository
+import com.example.laya.domain.model.Song
+import com.example.laya.playback.audiofx.AudioTelemetry
+import com.example.laya.playback.audiofx.LayaAudioProcessor
+import com.example.laya.playback.audiofx.SoundStudioManager
+import com.example.laya.playback.audiofx.SoundStudioUiState
+import com.example.laya.playback.player.LayaPlayerManager
 import com.example.laya.playback.player.PlaybackQueueManager
+import com.example.laya.playback.player.SleepTimerMode
+import com.example.laya.recommendation.ResonanceRepository
 import kotlinx.coroutines.flow.map
 import com.example.laya.ui.theme.AccentColor
 import com.example.laya.ui.theme.ThemeMode
@@ -34,14 +44,59 @@ class SettingsViewModel @Inject constructor(
     private val backupRestoreManager: BackupRestoreManager,
     private val onlineLibrary: OnlineLibraryRepository,
     private val queue: PlaybackQueueManager,
-    @ApplicationContext private val context: Context
+    private val resonance: ResonanceRepository,
+    private val lyricsRepository: LyricsRepository,
+    private val insightsDao: InsightsDao,
+    private val soundStudioManager: SoundStudioManager,
+    private val audioProcessor: LayaAudioProcessor,
+    private val playerManager: LayaPlayerManager,
+    @param:ApplicationContext private val context: Context
 ) : ViewModel() {
+
+    val soundStudioState: StateFlow<SoundStudioUiState> = soundStudioManager.uiState
+    val audioTelemetry: StateFlow<AudioTelemetry> = audioProcessor.telemetry
+    val sleepTimerMode: StateFlow<SleepTimerMode> = playerManager.sleepTimerManager.mode
+    val sleepTimerRemainingSeconds: StateFlow<Int> = playerManager.sleepTimerManager.remainingSeconds
+    val currentSong: StateFlow<Song?> = playerManager.currentSong
+    val confirmedBitrates: StateFlow<Map<String, Int>> = playerManager.confirmedBitrates
+
+    private val _lyricsStatus = MutableStateFlow<String?>(null)
+    val lyricsStatus: StateFlow<String?> = _lyricsStatus.asStateFlow()
+
+    private val _insightsStatus = MutableStateFlow<String?>(null)
+    val insightsStatus: StateFlow<String?> = _insightsStatus.asStateFlow()
 
     val preferences: StateFlow<AppPreferences> = preferenceManager.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
 
+    val personalizationEnabled: StateFlow<Boolean> = resonance.personalizationEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val discoveryIntensity: StateFlow<Float> = resonance.discoveryIntensity
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.20f)
+
+    private val _resonanceStatus = MutableStateFlow<String?>(null)
+    val resonanceStatus: StateFlow<String?> = _resonanceStatus.asStateFlow()
+
+    fun setPersonalizationEnabled(enabled: Boolean) = viewModelScope.launch {
+        resonance.setPersonalizationEnabled(enabled)
+    }
+
+    fun setDiscoveryIntensity(intensity: Float) = viewModelScope.launch {
+        resonance.setDiscoveryIntensity(intensity)
+    }
+
+    fun resetPersonalization() = viewModelScope.launch {
+        resonance.resetPersonalization()
+        _resonanceStatus.value = "Personalization model and exclusions reset."
+    }
+
     val onlineAutoplay = onlineLibrary.library.map { it.autoplayEnabled }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setGaplessPlayback(enabled: Boolean) {
+        viewModelScope.launch { preferenceManager.setGaplessPlayback(enabled) }
+    }
 
     fun setOnlineAutoplay(enabled: Boolean) = queue.setOnlineAutoplay(enabled)
 
@@ -73,8 +128,40 @@ class SettingsViewModel @Inject constructor(
     fun setGestureArtworkSwipe(enabled: Boolean) = viewModelScope.launch { preferenceManager.setGestureArtworkSwipe(enabled) }
     fun setGestureDoubleTapLike(enabled: Boolean) = viewModelScope.launch { preferenceManager.setGestureDoubleTapLike(enabled) }
     fun setMinDurationSec(sec: Int) = viewModelScope.launch { preferenceManager.setMinDurationSec(sec) }
+    fun setAutoLyricsEnabled(enabled: Boolean) = viewModelScope.launch {
+        preferenceManager.setAutoLyricsEnabled(enabled)
+    }
+
+    fun clearRemoteLyricsCache() = viewModelScope.launch {
+        val removed = lyricsRepository.clearRemoteLyricsCache()
+        _lyricsStatus.value = "Cleared $removed cached remote lyric entries (user-imported lyrics preserved)."
+    }
+
+    fun clearListeningHistory() = viewModelScope.launch {
+        withContext(Dispatchers.IO) {
+            insightsDao.clearAllEvents()
+            onlineLibrary.clearListeningHistory()
+        }
+        resonance.resetPersonalization()
+        _insightsStatus.value = "Listening history cleared."
+    }
+
+    fun startSleepTimerMinutes(minutes: Int) {
+        playerManager.sleepTimerManager.startTimerMinutes(minutes, playerManager::pausePlayback)
+    }
+
+    fun setSleepTimerEndOfSong() = playerManager.sleepTimerManager.setEndOfSongMode()
+    fun setSleepTimerEndOfQueue() = playerManager.sleepTimerManager.setEndOfQueueMode()
+    fun cancelSleepTimer() = playerManager.sleepTimerManager.cancel()
+
+    fun recentDiagnosticEvents(): List<String> = LayaDiagnostics.recentRedactedEvents()
+
     fun setStreamingQuality(quality: StreamingQuality, mobile: Boolean) = viewModelScope.launch {
         preferenceManager.setStreamingQuality(quality, mobile)
+    }
+
+    fun setWifiOnlyDownloads(enabled: Boolean) = viewModelScope.launch {
+        preferenceManager.setWifiOnlyDownloads(enabled)
     }
 
     fun exportBackup(uri: Uri) {

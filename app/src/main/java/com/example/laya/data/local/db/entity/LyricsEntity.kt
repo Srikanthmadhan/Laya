@@ -11,7 +11,12 @@ data class LyricsEntity(
     val isSynced: Boolean,
     val offsetMs: Long,
     val parsedJson: String,
-    val lastUpdated: Long = System.currentTimeMillis()
+    val lastUpdated: Long = System.currentTimeMillis(),
+    val source: String = "MANUAL",
+    val isInstrumental: Boolean = false,
+    val cachedAtMs: Long = 0L,
+    val matchedTrackName: String = "",
+    val matchedArtistName: String = ""
 )
 
 @Fts4(contentEntity = LyricsEntity::class)

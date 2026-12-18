@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.laya.BuildConfig
 import com.example.laya.R
 
 @Composable
@@ -51,20 +52,20 @@ fun AboutDialog(onDismiss: () -> Unit) {
                     letterSpacing = 2.sp
                 )
                 Text(
-                    text = "Version 1.0.0",
+                    text = "Version ${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = "Premium native Android music player crafted with Jetpack Compose, Media3, and Room. Designed with a monochrome aesthetic and glassmorphism.",
+                    text = "Native Android music player crafted with Jetpack Compose, Media3, and Room.",
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Full Unicode & Indic script support (Tamil, Hindi, etc.) with synced LRC engine and offline downloads.",
+                    text = "Unicode & Indic script support, synced LRC lyrics, Resonance discovery, and Sound Studio DSP.",
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)

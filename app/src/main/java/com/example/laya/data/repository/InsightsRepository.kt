@@ -7,6 +7,7 @@ import com.example.laya.data.local.db.dao.TopSongStat
 import com.example.laya.domain.model.PlayEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -89,7 +90,7 @@ class InsightsRepository @Inject constructor(
                     isOnline = it.isOnline
                 )
             }
-        }
+        }.flowOn(Dispatchers.Default)
 
     suspend fun computeInsights(range: InsightsRange): ComprehensiveInsights = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()

@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal object LayaDiagnostics {
@@ -39,9 +40,15 @@ internal object LayaDiagnostics {
         historyFile = file
         writer.launch {
             val history = ArrayDeque(readHistory(file))
-            for (line in pending) {
+            for (first in pending) {
                 if (history.size >= 120) history.removeFirst()
-                history.addLast(line)
+                history.addLast(first)
+                delay(400L)
+                while (true) {
+                    val next = pending.tryReceive().getOrNull() ?: break
+                    if (history.size >= 120) history.removeFirst()
+                    history.addLast(next)
+                }
                 try {
                     synchronized(file) {
                         val output = file.startWrite()
@@ -75,6 +82,23 @@ internal object LayaDiagnostics {
             durationMs?.let { "${it}ms" }
         ).joinToString(" "))
         PlaybackTrace.logEvent(event.name, details = listOfNotNull(issue?.name, code?.toString()).joinToString(" "))
+    }
+
+    @Synchronized
+    fun recentRedactedEvents(limit: Int = 8): List<String> {
+        val now = SystemClock.elapsedRealtime()
+        return entries.toList()
+            .takeLast(limit.coerceAtLeast(1))
+            .reversed()
+            .map { entry ->
+                val secAgo = ((now - entry.elapsedMs).coerceAtLeast(0L)) / 1000L
+                listOfNotNull(
+                    "-${secAgo}s",
+                    entry.event.name,
+                    entry.issue?.name,
+                    entry.code?.toString()
+                ).joinToString(" ")
+            }
     }
 
     fun write(context: Context, destination: Uri) {

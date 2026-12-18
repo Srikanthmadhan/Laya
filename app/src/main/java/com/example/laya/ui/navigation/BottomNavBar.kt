@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +77,7 @@ fun LayaBottomNavBar(
 
     Column(
         modifier = modifier
+            .testTag("main-bottom-navigation")
             .fillMaxWidth()
             .background(bgColor)
             .navigationBarsPadding(),
@@ -94,7 +96,10 @@ fun LayaBottomNavBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             tabs.forEach { tab ->
-                val selected = (currentRoute ?: BottomTab.Home.route) == tab.route
+                val selected = when (currentRoute) {
+                    null, NavRoute.LegacyOnline.route -> tab == BottomTab.Home
+                    else -> currentRoute == tab.route
+                }
                 val iconColor by animateColorAsState(
                     targetValue = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                     animationSpec = tween(if (reducedMotion) 0 else 200),

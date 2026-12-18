@@ -1,4 +1,4 @@
-﻿package com.example.laya.ui.online
+package com.example.laya.ui.online
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.laya.data.repository.OnlineLibrary
 import com.example.laya.domain.model.Song
+import com.example.laya.playback.player.catalogText
 import java.util.Locale
 
 internal enum class CollectionKind { ALBUM, ARTIST }
@@ -41,29 +42,81 @@ internal data class OnlineCollection(
     val artwork: String?,
     val songs: List<Song>,
     val kind: CollectionKind,
-    val listenedMs: Long
+    val listenedMs: Long,
+    val albumId: String? = null,
+    val seedTrackKey: String? = null,
+    val artistId: String? = null
 )
 
 internal fun knownCollections(library: OnlineLibrary, results: List<Song>, kind: CollectionKind): List<OnlineCollection> {
     val listened = library.listening.groupBy { it.key }.mapValues { (_, entries) -> entries.sumOf { it.listenedMs } }
-    val known = (library.songs(library.recentTracks) + results + library.songs(library.tracks.keys.toList()))
+    val known = (results + library.songs(library.recentTracks) + library.songs(library.tracks.keys.toList()))
         .distinctBy(Song::stableSongKey)
     return known.filter { (if (kind == CollectionKind.ALBUM) it.album else it.artist).isNotBlank() }
         .groupBy { song ->
             if (kind == CollectionKind.ALBUM) {
                 val title = song.album.trim().lowercase(Locale.ROOT)
-                val artist = song.artist.trim().lowercase(Locale.ROOT)
-                "${title.length}:$title$artist"
-            } else song.artist.trim().lowercase(Locale.ROOT)
+                song.catalogueAlbumId?.let { "album:$it" } ?: "legacy:${title.length}:$title:${song.artworkUri.orEmpty()}"
+            } else {
+                val artistName = song.artist.trim().lowercase(Locale.ROOT)
+                song.catalogueArtistId?.let { "artist:$it" } ?: "legacy-artist:${artistName.length}:$artistName"
+            }
         }.map { (key, songs) ->
             val first = songs.first()
             OnlineCollection(
-                key, if (kind == CollectionKind.ALBUM) first.album else first.artist,
-                if (kind == CollectionKind.ALBUM) first.artist else "",
-                songs.firstNotNullOfOrNull(Song::artworkUri),
-                songs, kind, songs.sumOf { listened[it.stableSongKey] ?: 0 }
+                key = key,
+                title = if (kind == CollectionKind.ALBUM) first.album else first.artist,
+                subtitle = if (kind == CollectionKind.ALBUM) first.artist else "",
+                artwork = songs.firstNotNullOfOrNull(Song::artworkUri),
+                songs = songs,
+                kind = kind,
+                listenedMs = songs.sumOf { listened[it.stableSongKey] ?: 0 },
+                albumId = first.catalogueAlbumId.takeIf { kind == CollectionKind.ALBUM },
+                artistId = first.catalogueArtistId.takeIf { kind == CollectionKind.ARTIST }
             )
         }
+}
+
+internal fun artistCollections(
+    known: List<OnlineCollection>,
+    catalogue: List<com.example.laya.data.remote.LayaArtist>
+): List<OnlineCollection> {
+    val byId = known.mapNotNull { entry -> entry.artistId?.let { it to entry } }.toMap()
+    val uniqueCatalogue = catalogue.distinctBy { it.id }
+    val catalogueNames = uniqueCatalogue.groupBy { catalogText(it.name) }
+    val legacyByName = known.filter { it.artistId == null }.groupBy { catalogText(it.title) }
+    val remote = uniqueCatalogue.map { artist ->
+        val name = catalogText(artist.name)
+        val legacy = legacyByName[name].orEmpty().takeIf { catalogueNames[name]?.size == 1 }.orEmpty()
+        val matched = listOfNotNull(byId[artist.id]) + legacy
+        val cached = matched.firstOrNull()
+        OnlineCollection(
+            key = "artist:${artist.id}",
+            title = artist.name,
+            subtitle = artist.subtitle.orEmpty(),
+            artwork = artist.artwork ?: cached?.artwork,
+            songs = matched.flatMap { it.songs }.distinctBy(Song::stableSongKey),
+            kind = CollectionKind.ARTIST,
+            listenedMs = cached?.listenedMs ?: 0,
+            artistId = artist.id
+        )
+    }
+    return (remote + known.filterNot { entry ->
+        entry.artistId == null && catalogueNames[catalogText(entry.title)]?.size == 1
+    }).distinctBy { it.key }
+}
+
+internal fun catalogueCollections(
+    known: List<OnlineCollection>,
+    catalogue: List<com.example.laya.data.remote.LayaAlbum>
+): List<OnlineCollection> {
+    val byId = known.mapNotNull { entry -> entry.albumId?.let { it to entry } }.toMap()
+    val remote = catalogue.map { album ->
+        val cached = byId[album.id]
+        OnlineCollection("album:${album.id}", album.title, album.artist, album.artwork ?: cached?.artwork,
+            cached?.songs.orEmpty(), CollectionKind.ALBUM, cached?.listenedMs ?: 0, album.id)
+    }
+    return (remote + known).distinctBy { it.key }
 }
 
 @Composable

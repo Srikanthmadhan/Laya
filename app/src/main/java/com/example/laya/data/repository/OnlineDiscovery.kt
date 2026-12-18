@@ -9,6 +9,8 @@ import com.example.laya.playback.player.RecordingIndex
 import com.example.laya.playback.player.catalogText
 import com.example.laya.playback.player.isAlternateVersion
 import com.example.laya.playback.player.recordingIdentity
+import com.example.laya.playback.player.recentRecordingKeys
+import com.example.laya.recommendation.ResonanceRepository
 import kotlin.math.abs
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -61,9 +63,13 @@ internal fun rankOnlineCandidates(
 ): List<Song> {
     if (count <= 0) return emptyList()
     val seedArtists = onlineArtistKeys(seed)
+    val seedRecording = seed.recordingIdentity(seedTraits.recordingId)
     val seedAlbum = catalogText(seed.album)
     val history = library.listening.groupBy { it.key }
-    val recent = library.recentTracks.take(12).toSet()
+    val historySongs = library.songs(library.recentTracks).associateBy(Song::stableSongKey)
+    val recent = recentRecordingKeys(library.recentTracks) { key ->
+        historySongs[key]?.let { it.recordingIdentity(traits(it).recordingId) }
+    }
     val discarded = RecordingIndex((excludedSongs + library.songs((recent + library.hidden).toList()) + seed)
         .map { it.recordingIdentity(traits(it).recordingId ?: it.recordingId) })
     val sessionArtists = session.takeLast(4).flatMap(::onlineArtistKeys).toSet()
@@ -83,7 +89,8 @@ internal fun rankOnlineCandidates(
             val key = candidate.stableSongKey
             val artists = onlineArtistKeys(candidate)
             val metadata = traits(candidate)
-            if (discarded.contains(candidate.recordingIdentity(metadata.recordingId ?: candidate.recordingId))) {
+            val identity = candidate.recordingIdentity(metadata.recordingId ?: candidate.recordingId)
+            if (discarded.contains(identity) || seedRecording.isRemasterSibling(identity)) {
                 return@mapNotNull null
             }
             val seedLanguage = seedTraits.language?.let(::catalogText).orEmpty()
@@ -163,8 +170,15 @@ internal data class DiscoveryShelf(val title: String, val songs: List<Song>)
 @Singleton
 class OnlineDiscovery @Inject constructor(
     private val api: LayaMusicRepository,
-    private val repository: OnlineLibraryRepository
+    private val repository: OnlineLibraryRepository,
+    resonance: ResonanceRepository?
 ) {
+    private val resonance: ResonanceRepository? = resonance
+
+    constructor(
+        api: LayaMusicRepository,
+        repository: OnlineLibraryRepository
+    ) : this(api, repository, null)
     internal fun recording(song: Song) = song.recordingIdentity(song.recordingId ?: api.knownTraits(song).recordingId)
 
     internal suspend fun recommend(
@@ -201,10 +215,42 @@ class OnlineDiscovery @Inject constructor(
         val related = relatedRequest.await()
         val relatedKeys = related.mapTo(mutableSetOf(), Song::stableSongKey)
         val pulled = (related + firstPage).toMutableList()
-        val familiar = library.songs(library.tracks.keys.toList())
-        suspend fun rank() = withContext(Dispatchers.Default) {
-            rankOnlineCandidates(seed, pulled + familiar, library, excluded, count, metadata, api::knownTraits,
-                relatedKeys, session, upcoming, excludedSongs)
+        val familiar = library.songs(library.tracks.keys.take(1_200))
+        val historySongs = library.songs(library.recentTracks).associateBy(Song::stableSongKey)
+        val recent = recentRecordingKeys(library.recentTracks) { key -> historySongs[key]?.let(::recording) }
+        val settings = resonance?.recommendationSettings()
+        val hardExcluded = excluded + recent + library.hidden + settings?.excludedTracks.orEmpty() + excludedSongs.map(Song::stableSongKey)
+        val blockedArtists = settings?.excludedArtists.orEmpty().map(::catalogText).toSet()
+        val blockedSongs = library.songs(settings?.excludedTracks.orEmpty().toList())
+        val excludedRecordings = (excludedSongs + blockedSongs + library.songs((recent + library.hidden).toList())).map(::recording)
+        suspend fun rank(): List<Song> {
+            val resonanceRanked = if (resonance != null) {
+                try {
+                    resonance.rankOnline(
+                        seed = seed,
+                        candidates = pulled + familiar,
+                        library = library,
+                        excludedKeys = hardExcluded,
+                        sessionKeys = session.map(Song::stableSongKey),
+                        count = count,
+                        traitsFor = api::knownTraits,
+                        excludedRecordings = excludedRecordings
+                    ).map { it.song }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            } else emptyList()
+            if (resonanceRanked.isNotEmpty()) return resonanceRanked
+            return withContext(Dispatchers.Default) {
+                val eligible = (pulled + familiar).filter { song -> onlineArtistKeys(song).none(blockedArtists::contains) }
+                val rankingLibrary = if (settings?.personalizationEnabled == false) library.copy(
+                    favourites = emptyList(), listening = emptyList(), favouriteArtists = emptySet(), playlistAdds = emptyMap()
+                ) else library
+                rankOnlineCandidates(seed, eligible, rankingLibrary, hardExcluded, count, metadata, api::knownTraits,
+                    relatedKeys, session, upcoming, excludedSongs + blockedSongs)
+            }
         }
         var ranked = rank()
         if (ranked.size < count && queries.isNotEmpty()) {
@@ -219,6 +265,7 @@ class OnlineDiscovery @Inject constructor(
     }
 
     internal suspend fun shelves(library: OnlineLibrary): List<DiscoveryShelf> {
+        if (resonance?.recommendationSettings()?.personalizationEnabled == false) return emptyList()
         val recent = library.songs(library.recentTracks.filterNot(library.hidden::contains))
         val favourites = library.songs(library.favourites.filterNot(library.hidden::contains))
         val seed = recent.firstOrNull()
@@ -238,9 +285,16 @@ class OnlineDiscovery @Inject constructor(
         if (mixed.isNotEmpty()) {
             sections.add(0, DiscoveryShelf("Made for You", mixed.take(6)))
             if (mixed.size > 6) sections += DiscoveryShelf("Recommended Tracks", mixed.drop(6))
-            sections += DiscoveryShelf("Daily Mixes", mixed.shuffled(kotlin.random.Random(
-                java.time.LocalDate.now().toEpochDay()
-            )).take(16))
+        }
+        val resonanceShelves = resonance?.let { res ->
+            runCatching {
+                res.generateOnlineShelves(library, mixed, api::knownTraits)
+            }.getOrDefault(emptyList())
+        }.orEmpty()
+        resonanceShelves.forEach { shelf ->
+            if (sections.none { it.title == shelf.title }) {
+                sections += DiscoveryShelf(shelf.title, shelf.songs)
+            }
         }
         return sections
     }

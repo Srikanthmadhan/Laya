@@ -3,7 +3,7 @@ package com.example.laya.playback.service
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.net.ConnectivityManager
@@ -13,6 +13,8 @@ import android.os.Build
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -21,6 +23,10 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioOffloadSupport
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -28,6 +34,7 @@ import com.example.laya.data.remote.LayaMusicRepository
 import com.example.laya.data.remote.LayaOnlineTrack
 import com.example.laya.data.remote.StreamUnavailable
 import com.example.laya.playback.player.QueueOrigin
+import com.example.laya.recommendation.ResonanceRepository
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
@@ -49,6 +56,9 @@ import com.example.laya.playback.player.LayaDiagnostics.Event
 import com.example.laya.data.remote.ConnectionIssue
 import com.example.laya.domain.model.Song
 import com.example.laya.playback.audiofx.EqualizerManager
+import com.example.laya.playback.audiofx.LayaAudioProcessor
+import com.example.laya.playback.audiofx.SoundStudioManager
+import com.example.laya.playback.download.LayaDownloadManager
 import com.example.laya.playback.player.PlaybackFailure
 import com.example.laya.playback.player.PlaybackQueueManager
 import com.example.laya.playback.player.QueueItem
@@ -90,6 +100,12 @@ class LayaPlaybackService : MediaLibraryService() {
     lateinit var equalizerManager: EqualizerManager
 
     @Inject
+    lateinit var audioProcessor: LayaAudioProcessor
+
+    @Inject
+    lateinit var soundStudioManager: SoundStudioManager
+
+    @Inject
     lateinit var sleepTimer: SleepTimerManager
 
     @Inject
@@ -100,6 +116,12 @@ class LayaPlaybackService : MediaLibraryService() {
 
     @Inject
     lateinit var onlineLibrary: OnlineLibraryRepository
+
+    @Inject
+    lateinit var downloadManager: LayaDownloadManager
+
+    @Inject
+    lateinit var resonanceRepository: ResonanceRepository
 
     private lateinit var meter: OnlinePlaybackMeter
     private lateinit var offlineMeter: OfflinePlaybackMeter
@@ -133,6 +155,8 @@ class LayaPlaybackService : MediaLibraryService() {
         }
     }
     private var networkManager: ConnectivityManager? = null
+    private var taskRemoved = false
+    private var gaplessPlayback = true
 
     private suspend fun recoverAfterNetworkReturn() {
         val pending = pendingNetworkRecovery ?: return
@@ -170,7 +194,12 @@ class LayaPlaybackService : MediaLibraryService() {
         override fun seekToPrevious() = requestPrevious()
         override fun seekToPreviousMediaItem() = requestPrevious()
 
+        override fun setPlayWhenReady(playWhenReady: Boolean) {
+            if (!taskRemoved || !playWhenReady) super.setPlayWhenReady(playWhenReady)
+        }
+
         override fun play() {
+            if (taskRemoved) return
             if (playbackState == Player.STATE_IDLE &&
                 currentMediaItem?.localConfiguration?.uri?.scheme == LayaOnlineTrack.SCHEME
             ) prepare()
@@ -206,8 +235,48 @@ class LayaPlaybackService : MediaLibraryService() {
             runCatching { manager.registerDefaultNetworkCallback(networkEvents) }.isSuccess
         }
         createNotificationChannel()
-        meter = OnlinePlaybackMeter(onlineLibrary)
-        offlineMeter = OfflinePlaybackMeter(queueManager::recordOfflinePlayback)
+        equalizerManager.suppressNativeEffects(true)
+        soundStudioManager.startRouteMonitoring()
+        meter = OnlinePlaybackMeter(onlineLibrary) { track, activeMs, totalMs, completed, skipped, failed, recommended, token ->
+            scope.launch {
+                resonanceRepository.recordPlaybackOutcome(
+                    song = track,
+                    activePlaybackMs = activeMs,
+                    totalDurationMs = totalMs,
+                    completed = completed,
+                    skipped = skipped,
+                    interrupted = false,
+                    failed = failed,
+                    recommended = recommended,
+                    transport = if (downloadManager.localAudioFileForKey(track.stableSongKey) != null) "DOWNLOADED" else "STREAMED",
+                    dedupeToken = token
+                )
+            }
+        }
+        offlineMeter = OfflinePlaybackMeter(queueManager::recordOfflinePlayback) { key, title, artist, activeMs, totalMs, completed, skipped, recommended, token ->
+            scope.launch {
+                val track = musicRepository.getSongByKeyDirect(key) ?: Song(
+                    title = title,
+                    artist = artist,
+                    album = "",
+                    durationMs = totalMs,
+                    storedKey = key,
+                    isOnline = false
+                )
+                resonanceRepository.recordPlaybackOutcome(
+                    song = track,
+                    activePlaybackMs = activeMs,
+                    totalDurationMs = totalMs,
+                    completed = completed,
+                    skipped = skipped,
+                    interrupted = false,
+                    failed = false,
+                    recommended = recommended,
+                    transport = "LOCAL",
+                    dedupeToken = token
+                )
+            }
+        }
 
         // Configure default notification provider with channel ID, notification ID, and alpha-only small icon
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
@@ -224,9 +293,42 @@ class LayaPlaybackService : MediaLibraryService() {
             .build()
 
         val mediaSourceFactory = DefaultMediaSourceFactory(
-            DataSource.Factory { OnlineDataSource(this, onlineRepository) }
+            DataSource.Factory { OnlineDataSource(this, onlineRepository, downloadManager) }
         ).setLoadErrorHandlingPolicy(OnlineLoadErrorPolicy())
-        val rendererFactory = DefaultRenderersFactory(this).setEnableDecoderFallback(true)
+        val rendererFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                val pcmSink = DefaultAudioSink.Builder(context)
+                    // Media3's high-resolution float sink path bypasses user processors.
+                    .setEnableFloatOutput(false)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(audioProcessor))
+                    .setAudioTrackProvider { config, attributes, sessionId ->
+                        DefaultAudioSink.AudioTrackProvider.DEFAULT
+                            .getAudioTrack(config, attributes, sessionId)
+                            .also(soundStudioManager::observeOutputTrack)
+                    }
+                    .build()
+                return object : ForwardingAudioSink(pcmSink) {
+                    override fun supportsFormat(format: Format): Boolean =
+                        getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
+
+                    override fun getFormatSupport(format: Format): Int =
+                        if (audioProcessor.requiresPcm && format.sampleMimeType != MimeTypes.AUDIO_RAW) {
+                            AudioSink.SINK_FORMAT_UNSUPPORTED
+                        } else {
+                            super.getFormatSupport(format)
+                        }
+
+                    override fun getFormatOffloadSupport(format: Format): AudioOffloadSupport =
+                        if (audioProcessor.requiresPcm) AudioOffloadSupport.DEFAULT_UNSUPPORTED
+                        else super.getFormatOffloadSupport(format)
+                }
+            }
+        }.setEnableDecoderFallback(true)
         val exo = ExoPlayer.Builder(this, rendererFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, true)
@@ -266,7 +368,7 @@ class LayaPlaybackService : MediaLibraryService() {
 
         projection = Media3QueueProjection(exo) { entries ->
             val songs = queueManager.resolveQueueSongs(entries.map { it.trackKey })
-            entries.map { toMediaItem(it, songs[it.trackKey]) }
+            entries.map { toMediaItem(it, songs[it.trackKey] ?: downloadManager.downloadedSong(it.trackKey)) }
         }
 
         val listener = object : Player.Listener {
@@ -283,7 +385,9 @@ class LayaPlaybackService : MediaLibraryService() {
                     queueManager.consumeExplicitSkip(previousEntry)
                 measurePlayback(exo, completed = completed, skipped = skipped)
                 prefetchNext(exo)
-                val online = mediaItem?.localConfiguration?.uri?.scheme == LayaOnlineTrack.SCHEME
+                val tagKey = mediaItem?.localConfiguration?.tag as? String
+                val online = mediaItem?.localConfiguration?.uri?.scheme == LayaOnlineTrack.SCHEME &&
+                    (tagKey == null || downloadManager.localAudioFileForKey(tagKey) == null)
                 if (streamingWakeMode != online) {
                     streamingWakeMode = online
                     exo.setWakeMode(if (online) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
@@ -306,10 +410,15 @@ class LayaPlaybackService : MediaLibraryService() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_BUFFERING) LayaDiagnostics.record(Event.BUFFERING)
+                if (playbackState == Player.STATE_BUFFERING) {
+                    LayaDiagnostics.record(Event.BUFFERING)
+                    measurePlayback(exo)
+                } else if (playbackState == Player.STATE_IDLE) {
+                    measurePlayback(exo)
+                }
                 if (playbackState == Player.STATE_ENDED) {
                     measurePlayback(exo, completed = true)
-                    if (sleepTimer.stopAtSongBoundary()) {
+                    if (sleepTimer.stopAtSongBoundary() || sleepTimer.stopAtQueueBoundary()) {
                         exo.pause()
                         return
                     }
@@ -429,12 +538,27 @@ class LayaPlaybackService : MediaLibraryService() {
             queueManager.setProjectionReady(true)
         }
         scope.launch {
-            preferences.preferencesFlow.collect { prefs ->
-                exo.playbackParameters = PlaybackParameters(prefs.playbackSpeed, 1.0f)
+            preferences.preferencesFlow.map { it.playbackSpeed }.distinctUntilChanged().collect { speed ->
+                exo.playbackParameters = PlaybackParameters(speed, 1.0f)
             }
         }
         scope.launch {
-            equalizerManager.restore(preferences.preferencesFlow.first())
+            preferences.preferencesFlow.map { it.gaplessPlayback }.distinctUntilChanged().collect { enabled ->
+                gaplessPlayback = enabled
+                exo.preloadConfiguration = if (enabled) ExoPlayer.PreloadConfiguration(2_000_000L)
+                    else ExoPlayer.PreloadConfiguration.DEFAULT
+                if (enabled) prefetchNext(exo) else {
+                    prefetchJob?.cancel()
+                    prefetchedTransition = null
+                }
+            }
+        }
+        scope.launch {
+            val saved = preferences.preferencesFlow.first()
+            equalizerManager.restore(saved)
+            if (saved.eqEnabled) {
+                soundStudioManager.importLegacyEqualizer(equalizerManager.bands.value, saved.loudnessGainMb)
+            }
         }
         scope.launch {
             var previous: Int? = null
@@ -465,18 +589,24 @@ class LayaPlaybackService : MediaLibraryService() {
 
     private fun measurePlayback(exo: ExoPlayer, completed: Boolean = false, skipped: Boolean = false) {
         val item = exo.currentMediaItem
+        val activelyPlaying = exo.isPlaying && exo.playbackState == Player.STATE_READY
+        if (activelyPlaying && item != null) {
+            queueManager.markSessionEntryPlayed(item.mediaId)
+        }
         val key = item?.localConfiguration?.tag as? String
-        val track = queueManager.onlineSong(key)
-        val bitrate = key?.removePrefix(LayaOnlineTrack.KEY_PREFIX)?.let(onlineRepository.confirmedBitrates.value::get)
+        val track = queueManager.onlineSong(key) ?: key?.let(downloadManager::downloadedSong)
+        val isLocalDownload = key != null && downloadManager.localAudioFileForKey(key) != null
+        val bitrate = if (isLocalDownload) 0 else key?.removePrefix(LayaOnlineTrack.KEY_PREFIX)?.let(onlineRepository.confirmedBitrates.value::get)
         val recommended = item?.mediaMetadata?.extras?.getBoolean("autoplay") == true
-        meter.sample(item?.mediaId?.takeIf { track != null }, track, exo.isPlaying, bitrate,
+        meter.sample(item?.mediaId?.takeIf { track != null }, track, activelyPlaying, bitrate,
             recommended = recommended, completed = completed, skipped = skipped)
         val offlineTrack = item?.takeIf { key != null && track == null &&
             !key.startsWith(LayaOnlineTrack.KEY_PREFIX) }
-        offlineMeter.sample(offlineTrack, exo.isPlaying, completed, skipped)
+        offlineMeter.sample(offlineTrack, activelyPlaying, completed, skipped, recommended)
     }
 
     private fun prefetchNext(exo: ExoPlayer) {
+        if (taskRemoved || !gaplessPlayback) return
         val current = exo.currentMediaItem
         val index = exo.nextMediaItemIndex
         val next = if (index != C.INDEX_UNSET) exo.getMediaItemAt(index) else null
@@ -488,6 +618,7 @@ class LayaPlaybackService : MediaLibraryService() {
         prefetchJob?.cancel()
         prefetchedTransition = null
         if (!exo.isPlaying || transition == null || key == null ||
+            downloadManager.localAudioFileForKey(key) != null ||
             exo.duration <= 0 || exo.duration - exo.currentPosition > 15_000
         ) return
         prefetchedTransition = transition
@@ -552,11 +683,12 @@ class LayaPlaybackService : MediaLibraryService() {
             putBoolean("autoplay", item.origin == QueueOrigin.AUTOPLAY)
         })
 
+        val localArtworkUri = downloadManager.localArtworkFileForKey(item.trackKey)?.let { java.io.File(it.absolutePath).toURI().toString() }
         val isMissing = song?.isOnline != true && artworkRepository.isArtworkMissing(item.trackKey)
-        val hasArtworkUri = !song?.artworkUri.isNullOrEmpty()
+        val resolvedArtUri = localArtworkUri ?: song?.artworkUri
 
-        if (!isMissing && hasArtworkUri) {
-            metadataBuilder.setArtworkUri(Uri.parse(song!!.artworkUri))
+        if (!isMissing && !resolvedArtUri.isNullOrEmpty()) {
+            metadataBuilder.setArtworkUri(Uri.parse(resolvedArtUri))
         } else {
             // Provide placeholder PNG byte array instead of invalid/missing URI
             val placeholderBytes = artworkRepository.getPlaceholderArtworkBytes()
@@ -590,17 +722,21 @@ class LayaPlaybackService : MediaLibraryService() {
         return mediaLibrarySession
     }
 
-    /**
-     * Swiping app away from Recents:
-     * - Continues playing in background if music is playing.
-     * - Removes notification and stops service if stopped/paused.
-     */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val p = mediaLibrarySession?.player
-        if (p == null || !p.playWhenReady || p.playbackState !in listOf(Player.STATE_BUFFERING, Player.STATE_READY) || p.mediaItemCount == 0) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-        }
+        if (taskRemoved) return
+        taskRemoved = true
+        player?.let(::savePosition)
+        pendingNetworkRecovery = null
+        scope.cancel()
+        queueManager.setProjectionReady(false)
+        projection.close()
+        queueManager.detachProjection(projection)
+        player?.pause()
+        player?.stop()
+        mediaLibrarySession?.release()
+        mediaLibrarySession = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private inner class LibrarySessionCallback : MediaLibrarySession.Callback {
@@ -750,7 +886,7 @@ class LayaPlaybackService : MediaLibraryService() {
         LayaDiagnostics.record(Event.SERVICE_STOPPED)
         networkManager?.let { manager -> runCatching { manager.unregisterNetworkCallback(networkEvents) } }
         networkManager = null
-        player?.let(::savePosition)
+        if (!taskRemoved) player?.let(::savePosition)
         meter.sample(null, null, playing = false, confirmedBitrate = null)
         offlineMeter.sample(null, playing = false)
         queueManager.setProjectionReady(false)
@@ -760,6 +896,7 @@ class LayaPlaybackService : MediaLibraryService() {
         playerListener?.let { player?.removeListener(it) }
         playerListener = null
         equalizerManager.release()
+        soundStudioManager.stopRouteMonitoring()
         mediaLibrarySession?.release()
         mediaLibrarySession = null
         player?.release()

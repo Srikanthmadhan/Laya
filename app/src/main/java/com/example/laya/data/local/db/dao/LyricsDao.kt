@@ -24,6 +24,9 @@ interface LyricsDao {
     @Query("DELETE FROM lyrics WHERE songKey = :songKey")
     suspend fun deleteLyrics(songKey: String)
 
+    @Query("DELETE FROM lyrics WHERE source IN ('lrclib', 'lrclib_miss', 'lrclib_instrumental')")
+    suspend fun clearRemoteLyricsCache(): Int
+
     @Query("""
         SELECT songKey FROM lyrics_fts
         WHERE rawText MATCH :query

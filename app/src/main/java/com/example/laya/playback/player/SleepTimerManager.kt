@@ -27,6 +27,7 @@ class SleepTimerManager @Inject constructor() {
     fun startTimerMinutes(minutes: Int, onFinishAction: () -> Unit) {
         cancel()
         _mode.value = SleepTimerMode.Minutes(minutes)
+        _remainingSeconds.value = minutes * 60
         val millis = minutes * 60 * 1000L
 
         countDownTimer = object : CountDownTimer(millis, 1000L) {
@@ -54,6 +55,12 @@ class SleepTimerManager @Inject constructor() {
 
     internal fun stopAtSongBoundary(): Boolean {
         if (_mode.value != SleepTimerMode.EndOfSong) return false
+        cancel()
+        return true
+    }
+
+    internal fun stopAtQueueBoundary(): Boolean {
+        if (_mode.value != SleepTimerMode.EndOfQueue) return false
         cancel()
         return true
     }

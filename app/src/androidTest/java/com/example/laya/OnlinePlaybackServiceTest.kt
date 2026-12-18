@@ -63,6 +63,16 @@ class OnlinePlaybackServiceTest {
             }
             withContext(Dispatchers.Main) { player.pausePlayback() }
             await("pause") { !player.isPlaying.value }
+            // MediaController can publish a masked position before the playback
+            // service confirms the real pause point. Check stability after both
+            // have settled.
+            withTimeout(5_000L) {
+                var observed: Long
+                do {
+                    observed = player.currentPositionMs.value
+                    delay(400)
+                } while (player.isPlaying.value || observed != player.currentPositionMs.value)
+            }
             val pausedAt = player.currentPositionMs.value
             delay(500)
             assertEquals(pausedAt, player.currentPositionMs.value)

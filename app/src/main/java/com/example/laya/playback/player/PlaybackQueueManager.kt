@@ -20,6 +20,7 @@ import com.example.laya.data.repository.MusicRepository
 import com.example.laya.data.repository.OnlineLibraryRepository
 import com.example.laya.data.repository.OnlineDiscovery
 import com.example.laya.domain.model.Song
+import com.example.laya.recommendation.ResonanceRepository
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,7 +81,8 @@ class PlaybackQueueManager @Inject constructor(
     private val musicRepository: MusicRepository,
     private val onlineLibrary: OnlineLibraryRepository,
     private val onlineDiscovery: OnlineDiscovery,
-    private val recommendationPreferences: RecommendationPreferences
+    private val recommendationPreferences: RecommendationPreferences,
+    private val resonanceRepository: ResonanceRepository
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + CoroutineExceptionHandler { _, failure ->
         Log.e("LayaQueue", "Queue operation failed: ${failure.javaClass.simpleName}")
@@ -351,7 +353,10 @@ class PlaybackQueueManager @Inject constructor(
         val userEntries = snapshot.userQueue.map { QueueEntryUi(it, resolveSong(it.trackKey)) }
         val contextEntries = snapshot.contextQueue.map { QueueEntryUi(it, resolveSong(it.trackKey)) }
         val autoplayEntries = snapshot.autoplayQueue.map { QueueEntryUi(it, resolveSong(it.trackKey)) }
-        val historySongs = snapshot.history.map { resolveSong(it.trackKey) }
+        val historySongs = snapshot.playedHistory
+            .filter { it.queueItemId != snapshot.currentItem?.queueItemId }
+            .map { resolveSong(it.trackKey) }
+            .reversed()
 
         _userQueueEntries.value = userEntries
         _contextQueueEntries.value = contextEntries
@@ -368,11 +373,17 @@ class PlaybackQueueManager @Inject constructor(
         _contextSourceTitle.value = snapshot.contextSourceTitle
     }
 
-    suspend fun startContext(songs: List<Song>, startIndex: Int = 0, sourceTitle: String = "Album") {
-        val selected = songs.getOrNull(startIndex) ?: return
+    suspend fun startContext(
+        songs: List<Song>,
+        startIndex: Int = 0,
+        sourceTitle: String = "Album",
+        shuffle: Boolean? = null
+    ) {
+        val selected = songs.getOrNull(startIndex)?.takeIf { it.isAvailable } ?: return
         val target = engineFor(selected)
-        val matching = songs.filter { engineFor(it) === target }
-        val index = songs.take(startIndex).count { engineFor(it) === target }
+        val matching = songs.filter { engineFor(it) === target && it.isAvailable }
+        val index = songs.take(startIndex).count { engineFor(it) === target && it.isAvailable }
+            .coerceIn(0, (matching.size - 1).coerceAtLeast(0))
         restoreJob.join()
         switching.withLock {
             matching.forEach(::rememberSong)
@@ -381,8 +392,15 @@ class PlaybackQueueManager @Inject constructor(
                 onlineEngine.setAutoplayEnabled(autoplayPreference)
             }
             selectEngine(target, resume = false)
-            target.setContext(matching.map { it.stableSongKey }, index, sourceTitle)
+            val resolvedShuffle = shuffle ?: target.snapshot.value.isShuffle
+            target.setContext(matching.map { it.stableSongKey }, index, sourceTitle, shuffle = resolvedShuffle)
             if (target === onlineEngine) retainQueuedOnlineMetadata()
+        }
+    }
+
+    internal fun markSessionEntryPlayed(queueItemId: String) {
+        enqueue {
+            engine.markEntryPlayed(queueItemId)
         }
     }
 
@@ -432,6 +450,7 @@ class PlaybackQueueManager @Inject constructor(
             onlineLibrary.setNotInterested(key, true, song)
             onlineHidden = onlineHidden + key
             onlineEngine.excludeSuggestion(key)
+            resonanceRepository.recordExplicitFeedback(song, notInterested = true)
         }
     }
 
@@ -556,6 +575,7 @@ class PlaybackQueueManager @Inject constructor(
             } else {
                 recommendationPreferences.excludeTrack(song.stableSongKey)
             }
+            resonanceRepository.recordExplicitFeedback(song, notInterested = true)
             if (byArtist) engine.refreshRecommendations() else engine.excludeSuggestion(song.stableSongKey)
         }
     }

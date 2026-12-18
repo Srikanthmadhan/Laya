@@ -53,7 +53,8 @@ fun DetailScreen(
     onTrackMoreClick: (Song) -> Unit,
     onAlbumClick: (String) -> Unit = {},
     viewModel: DetailViewModel = hiltViewModel(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCollectionPlayAt: ((List<Song>, Int, String, Boolean?) -> Unit)? = null
 ) {
     LaunchedEffect(type) {
         viewModel.load(type)
@@ -97,7 +98,12 @@ fun DetailScreen(
                 },
                 onShuffleClick = {
                     if (tracks.isNotEmpty()) {
-                        onShuffleAll(tracks.shuffled(), title)
+                        val startIdx = tracks.indices.random()
+                        if (onCollectionPlayAt != null) {
+                            onCollectionPlayAt(tracks, startIdx, title, true)
+                        } else {
+                            onShuffleAll(tracks.shuffled(), title)
+                        }
                     }
                 },
                 onToggleSave = { viewModel.toggleSave() }
@@ -127,13 +133,16 @@ fun DetailScreen(
                     )
                 }
 
-                itemsIndexed(popularTracks) { index, song ->
+                itemsIndexed(popularTracks, key = { _, s -> "popular:${s.stableSongKey}" }) { index, song ->
                     TrackRow(
                         song = song,
                         isCurrentSong = false,
                         isPlaying = false,
                         index = index + 1,
-                        onClick = { onSongClick(song) },
+                        onClick = {
+                            if (onCollectionPlayAt != null) onCollectionPlayAt(popularTracks, index, title, null)
+                            else onSongClick(song)
+                        },
                         onMoreClick = { onTrackMoreClick(song) }
                     )
                 }
@@ -155,7 +164,7 @@ fun DetailScreen(
                             contentPadding = PaddingValues(horizontal = 20.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(artistAlbums) { album ->
+                            items(artistAlbums, key = { it.key }) { album ->
                                 Column(
                                     modifier = Modifier
                                         .width(130.dp)
@@ -205,7 +214,7 @@ fun DetailScreen(
                             contentPadding = PaddingValues(horizontal = 20.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(appearsOnTracks) { song ->
+                            items(appearsOnTracks, key = { "appears:${it.stableSongKey}" }) { song ->
                                 Column(
                                     modifier = Modifier
                                         .width(130.dp)
@@ -256,13 +265,16 @@ fun DetailScreen(
         }
 
         // Tracks List
-        itemsIndexed(tracks) { index, song ->
+        itemsIndexed(tracks, key = { index, song -> "track:$index:${song.stableSongKey}" }) { index, song ->
             TrackRow(
                 song = song,
                 isCurrentSong = false,
                 isPlaying = false,
                 index = index + 1,
-                onClick = { onSongClick(song) },
+                onClick = {
+                    if (onCollectionPlayAt != null) onCollectionPlayAt(tracks, index, title, null)
+                    else onSongClick(song)
+                },
                 onMoreClick = { onTrackMoreClick(song) }
             )
         }
@@ -301,7 +313,7 @@ fun DetailScreen(
                         contentPadding = PaddingValues(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(similarAlbums) { album ->
+                        items(similarAlbums, key = { "similar:${it.key}" }) { album ->
                             Column(
                                 modifier = Modifier
                                     .width(130.dp)
@@ -353,7 +365,7 @@ fun DetailScreen(
                         contentPadding = PaddingValues(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(moreByArtist) { album ->
+                        items(moreByArtist, key = { "more:${it.key}" }) { album ->
                             Column(
                                 modifier = Modifier
                                     .width(130.dp)

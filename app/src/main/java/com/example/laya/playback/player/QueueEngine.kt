@@ -49,7 +49,8 @@ data class QueueSnapshot(
     val originalContextOrder: List<String>,
     val contextTrackKeys: List<String>,
     val sessionAnchor: String?,
-    val rejectedTracks: Set<String>
+    val rejectedTracks: Set<String>,
+    val playedHistory: List<QueueItem> = emptyList()
 )
 
 interface QueueDiffListener {
@@ -122,6 +123,8 @@ class QueueEngine(
     private val originalContextUpcoming = mutableListOf<QueueItem>()
     // Stores initial context track keys for repeat-all
     private val initialContextTrackKeys = mutableListOf<String>()
+    // Tracks entries that actually entered active playback (excludes jumped-over items)
+    private val playedEntryIds = linkedSetOf<String>()
 
     private val _snapshot = MutableStateFlow(computeSnapshot())
     val snapshot: StateFlow<QueueSnapshot> = _snapshot.asStateFlow()
@@ -168,6 +171,7 @@ class QueueEngine(
         val userList = upcomingItems.filter { it.origin == QueueOrigin.USER }
         val contextList = upcomingItems.filter { it.origin == QueueOrigin.CONTEXT }
         val autoplayList = upcomingItems.filter { it.origin == QueueOrigin.AUTOPLAY }
+        val playedList = playedEntryIds.mapNotNull { id -> items.firstOrNull { it.queueItemId == id } }
 
         return QueueSnapshot(
             items = items.toList(),
@@ -184,7 +188,8 @@ class QueueEngine(
             originalContextOrder = originalContextUpcoming.map { it.queueItemId },
             contextTrackKeys = initialContextTrackKeys.toList(),
             sessionAnchor = sessionAnchor,
-            rejectedTracks = rejectedTracks.toSet()
+            rejectedTracks = rejectedTracks.toSet(),
+            playedHistory = playedList
         )
     }
 
@@ -194,6 +199,7 @@ class QueueEngine(
 
     /**
      * Start playing from a context (Album, Playlist, Folder) starting at [startIndex].
+     * Replaces the previous automatic context while preserving manually queued USER items.
      */
     suspend fun setContext(
         trackKeys: List<String>,
@@ -204,34 +210,59 @@ class QueueEngine(
     ) = mutate {
         if (trackKeys.isEmpty()) return@mutate
 
+        val rawValidIndex = startIndex.coerceIn(0, trackKeys.lastIndex)
+        val selectedKey = trackKeys[rawValidIndex]
+        val seen = mutableSetOf(selectedKey)
+        val beforeKeys = mutableListOf<String>()
+        for (i in 0 until rawValidIndex) {
+            val key = trackKeys[i]
+            if (seen.add(key)) beforeKeys.add(key)
+        }
+        val afterKeys = mutableListOf<String>()
+        for (i in (rawValidIndex + 1) until trackKeys.size) {
+            val key = trackKeys[i]
+            if (seen.add(key)) afterKeys.add(key)
+        }
+        val dedupedKeys = beforeKeys + selectedKey + afterKeys
+        val validIndex = beforeKeys.size
+
+        val preservedUserItems = if (currentIndex in items.indices) {
+            items.drop(currentIndex + 1).filter { it.origin == QueueOrigin.USER }
+        } else {
+            items.filter { it.origin == QueueOrigin.USER }
+        }
+
         contextRevision++
         cancelRefill()
         clearedRecommendationsFor = null
         rejectedTracks.clear()
+        playedEntryIds.clear()
         resumePositionMs = 0L
         items.clear()
         originalContextUpcoming.clear()
         initialContextTrackKeys.clear()
-        initialContextTrackKeys.addAll(trackKeys)
+        initialContextTrackKeys.addAll(dedupedKeys)
 
         contextSourceTitle = sourceTitle
-        val validIndex = startIndex.coerceIn(0, trackKeys.lastIndex)
-        sessionAnchor = trackKeys[validIndex]
+        sessionAnchor = selectedKey
         isShuffle = shuffle
 
-        // Previous tracks before startIndex become history (tagged CONTEXT)
-        for (i in 0 until validIndex) {
-            items.add(QueueItem(trackKey = trackKeys[i], origin = QueueOrigin.CONTEXT))
+        // Previous tracks before startIndex stay addressable for Skip Previous
+        for (key in beforeKeys) {
+            items.add(QueueItem(trackKey = key, origin = QueueOrigin.CONTEXT))
         }
 
-        // Current track
-        items.add(QueueItem(trackKey = trackKeys[validIndex], origin = QueueOrigin.CONTEXT))
+        // Layer 1: Currently playing
+        items.add(QueueItem(trackKey = selectedKey, origin = QueueOrigin.CONTEXT))
         currentIndex = validIndex
 
-        // Upcoming tracks
+        // Layer 2: Preserved manually queued USER tracks
+        items.addAll(preservedUserItems)
+
+        // Layer 3: Upcoming Album/Playlist context
         val upcomingContext = mutableListOf<QueueItem>()
-        for (i in (validIndex + 1) until trackKeys.size) {
-            val item = QueueItem(trackKey = trackKeys[i], origin = QueueOrigin.CONTEXT)
+        for (key in afterKeys) {
+            val item = QueueItem(trackKey = key, origin = QueueOrigin.CONTEXT)
             upcomingContext.add(item)
             originalContextUpcoming.add(item)
         }
@@ -245,6 +276,12 @@ class QueueEngine(
         diffListener?.onPlaylistReplaced(items.toList(), currentIndex, 0L, autoPlay)
 
         checkAutoplayRefill()
+    }
+
+    internal suspend fun markEntryPlayed(queueItemId: String) = mutate {
+        if (items.any { it.queueItemId == queueItemId } && playedEntryIds.add(queueItemId)) {
+            publishSnapshot()
+        }
     }
 
     suspend fun setSingleTrack(trackKey: String, sourceTitle: String = "Selected track") =
@@ -667,6 +704,7 @@ class QueueEngine(
         if (!isAutoplay || repeatMode != RepeatMode.OFF || (onlineAutoplay && diffListener == null)) return
         val current = items.getOrNull(currentIndex) ?: return
         if (clearedRecommendationsFor == current.queueItemId) return
+        if (autoplayJob?.isActive == true && lastAttemptEntry != current.queueItemId) cancelRefill()
         val upcoming = items.drop(currentIndex + 1)
         if (upcoming.count { it.origin != QueueOrigin.AUTOPLAY } <= 2 &&
             upcoming.count { it.origin == QueueOrigin.AUTOPLAY } < 6
@@ -687,7 +725,7 @@ class QueueEngine(
         val needed = 12 - upcoming.count { it.origin == QueueOrigin.AUTOPLAY }
         if (needed <= 0) return
         val request = AutoplayRequest(
-            anchor, current.trackKey, items.take(currentIndex + 1).takeLast(6).map { it.trackKey },
+            anchor, current.trackKey, (playedEntryIds.mapNotNull { id -> items.firstOrNull { it.queueItemId == id }?.trackKey } + current.trackKey).takeLast(6),
             upcoming.filter { it.origin == QueueOrigin.AUTOPLAY }.map { it.trackKey },
             items.mapTo(rejectedTracks.toMutableSet()) { it.trackKey }, needed
         )
@@ -704,6 +742,11 @@ class QueueEngine(
                 if (revision != contextRevision || !isAutoplay || repeatMode == RepeatMode.ALL ||
                     (repeatMode == RepeatMode.ONE && !allowRepeatOne)
                 ) return@mutate
+                if (items.getOrNull(currentIndex)?.queueItemId != current.queueItemId) {
+                    autoplayJob = null
+                    checkAutoplayRefill()
+                    return@mutate
+                }
                 val excluded = items.mapTo(rejectedTracks.toMutableSet()) { it.trackKey }
                 val recordings = RecordingIndex(excluded.mapNotNull(recordingIdentity))
                 val additions = suggestions.asSequence()
@@ -719,7 +762,6 @@ class QueueEngine(
                     publishSnapshot()
                 }
                 autoplayJob = null
-                if (items.getOrNull(currentIndex)?.queueItemId != current.queueItemId) checkAutoplayRefill()
             }
         }
     }
@@ -749,6 +791,7 @@ class QueueEngine(
         clearedRecommendationsFor = null
         rejectedTracks.clear()
         rejectedTracks.addAll(savedRejectedTracks)
+        playedEntryIds.clear()
         resumePositionMs = savedPositionMs.coerceAtLeast(0L)
         items.clear()
         items.addAll(persistedItems)

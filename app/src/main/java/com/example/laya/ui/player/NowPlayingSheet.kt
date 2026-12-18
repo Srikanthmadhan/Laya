@@ -64,15 +64,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.laya.data.local.preferences.PlayerLayout
+import com.example.laya.data.repository.LyricsFetchStatus
 import com.example.laya.domain.model.Lyrics
 import com.example.laya.domain.model.Song
 import com.example.laya.playback.audiofx.AudioMetadataExtractor
 import com.example.laya.playback.player.RepeatMode
+import com.example.laya.playback.player.SleepTimerMode
 import com.example.laya.ui.common.SongInfoDialog
 import com.example.laya.ui.lyrics.LyricsPage
 import com.example.laya.ui.queue.QueuePage
-import com.example.laya.ui.theme.LocalAccentColor
+import androidx.compose.ui.semantics.Role
+import com.example.laya.ui.theme.HarmonyAccentScope
+import com.example.laya.ui.theme.harmonyAccent
 import kotlinx.coroutines.launch
+
+private val NOW_PLAYING_PAGES = listOf(0, 1, 2)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -92,6 +98,7 @@ fun NowPlayingSheet(
     playerLayout: PlayerLayout,
     equalizer: com.example.laya.playback.audiofx.EqualizerManager,
     lyrics: Lyrics?,
+    lyricsFetchStatus: LyricsFetchStatus = LyricsFetchStatus.Idle,
     priorityQueue: List<Song>,
     baseQueue: List<Song>,
     autoplayQueue: List<Song> = emptyList(),
@@ -122,8 +129,14 @@ fun NowPlayingSheet(
     onLayoutChange: (PlayerLayout) -> Unit,
     onSleepTimerMinutes: (Int) -> Unit,
     onSleepTimerEndOfSong: () -> Unit,
+    onSleepTimerEndOfQueue: () -> Unit = {},
     onSleepTimerCancel: () -> Unit,
+    sleepTimerMode: SleepTimerMode = SleepTimerMode.None,
+    sleepTimerRemainingSeconds: Int = 0,
+    onOpenSoundStudio: (() -> Unit)? = null,
     onAddLyricsClick: () -> Unit,
+    onSearchLyricsClick: () -> Unit = {},
+    onRetryLyricsClick: () -> Unit = {},
     onLyricsOffsetChange: (Long) -> Unit,
     onJumpToSong: (Song) -> Unit,
     onJumpToQueueId: (String) -> Unit = {},
@@ -137,7 +150,11 @@ fun NowPlayingSheet(
     onGoToArtist: (Song) -> Unit = {},
     onClearQueue: () -> Unit,
     onSaveQueueAsPlaylist: () -> Unit,
-    onTrackMoreClick: (Song) -> Unit
+    onTrackMoreClick: (Song) -> Unit,
+    downloadStatus: com.example.laya.playback.download.OnlineDownloadStatus? = null,
+    downloadProgress: Float? = null,
+    onDownloadAction: ((Song) -> Unit)? = null,
+    sleepTimerRemainingFlow: kotlinx.coroutines.flow.StateFlow<Int>? = null
 ) {
     BackHandler(enabled = visible) {
         onCollapse()
@@ -149,17 +166,15 @@ fun NowPlayingSheet(
         exit = slideOutVertically(targetOffsetY = { it })
     ) {
         if (song == null) return@AnimatedVisibility
-        val currentPositionMs by position.collectAsState()
-        val durationMs by duration.collectAsState()
 
-        val pages = listOf(0, 1, 2)
-        val requestedPage = pages.indexOf(initialPage).coerceAtLeast(0)
-        val pagerState = rememberPagerState(initialPage = requestedPage, pageCount = { pages.size })
+        val requestedPage = NOW_PLAYING_PAGES.indexOf(initialPage).coerceAtLeast(0)
+        val pagerState = rememberPagerState(initialPage = requestedPage, pageCount = { NOW_PLAYING_PAGES.size })
         val scope = rememberCoroutineScope()
-        val accent = LocalAccentColor.current
+        val accent = harmonyAccent(song.isOnline)
         val view = LocalView.current
+        HarmonyAccentScope(online = song.isOnline) {
 
-        androidx.compose.runtime.LaunchedEffect(initialPage, visible, pages) {
+        androidx.compose.runtime.LaunchedEffect(initialPage, visible) {
             if (visible && initialPage in 0..2) {
                 pagerState.scrollToPage(requestedPage)
             }
@@ -172,11 +187,6 @@ fun NowPlayingSheet(
         var showAudioEffects by remember { mutableStateOf(false) }
         val audioSession by equalizer.session.collectAsState()
         var showSongInfoDialog by remember { mutableStateOf(false) }
-
-        // Find mini lyrics preview string
-        val miniLyricsText = remember(lyrics, currentPositionMs) {
-            lyrics?.lines?.lastOrNull { currentPositionMs >= it.startMs }?.text
-        }
 
         val themeConfig = LocalThemeConfig.current
         val backgroundColor = if (themeConfig.themeMode == ThemeMode.AMOLED) androidx.compose.ui.graphics.Color.Black else MaterialTheme.colorScheme.background
@@ -225,7 +235,7 @@ fun NowPlayingSheet(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val tabs = pages.map { listOf("Player", "Lyrics", "Queue")[it] }
+                            val tabs = remember { listOf("Player", "Lyrics", "Queue") }
                             tabs.forEachIndexed { index, title ->
                                 val selected = pagerState.currentPage == index
                                 Text(
@@ -233,10 +243,13 @@ fun NowPlayingSheet(
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                     color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                    modifier = Modifier.clickable {
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        scope.launch { pagerState.animateScrollToPage(index) }
-                                    }
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(role = Role.Tab) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            scope.launch { pagerState.animateScrollToPage(index) }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 10.dp)
                                 )
                             }
                         }
@@ -263,7 +276,7 @@ fun NowPlayingSheet(
                         .fillMaxWidth()
                         .weight(1f)
                 ) { page ->
-                    when (pages.getOrNull(page)) {
+                    when (NOW_PLAYING_PAGES.getOrNull(page)) {
                         0 -> PlayerPage(
                             song = song,
                             isBuffering = isBuffering,
@@ -271,12 +284,12 @@ fun NowPlayingSheet(
                             artworkTintEnabled = artworkTintEnabled,
                             bufferedPosition = bufferedPosition,
                             isPlaying = isPlaying,
-                            currentPositionMs = currentPositionMs,
-                            durationMs = durationMs,
+                            currentPositionMs = 0L,
+                            durationMs = 0L,
                             repeatMode = repeatMode,
                             isShuffle = isShuffle,
                             playerLayout = playerLayout,
-                            miniLyricsText = miniLyricsText,
+                            miniLyricsText = null,
                             onPlayPause = onPlayPause,
                             onSkipNext = onSkipNext,
                             onSkipPrevious = onSkipPrevious,
@@ -289,20 +302,32 @@ fun NowPlayingSheet(
                             },
                             onMoreClick = { showOptionsMenu = true },
                             onQueueClick = {
-                                scope.launch { pagerState.animateScrollToPage(pages.lastIndex) }
+                                scope.launch { pagerState.animateScrollToPage(NOW_PLAYING_PAGES.lastIndex) }
                             },
-                            onGoToArtist = { onGoToArtist(song) }
+                            onGoToArtist = { onGoToArtist(song) },
+                            downloadStatus = downloadStatus,
+                            downloadProgress = downloadProgress,
+                            onDownloadAction = onDownloadAction?.let { handler -> { handler(song) } },
+                            positionFlow = position,
+                            durationFlow = duration,
+                            lyrics = lyrics
                         )
 
-                        1 -> LyricsPage(
-                            song = song,
-                            lyrics = lyrics,
-                            currentPositionMs = currentPositionMs,
-                            onSeekTo = onSeekTo,
-                            onAddLyricsClick = onAddLyricsClick,
-                            onOffsetChange = onLyricsOffsetChange,
-                            onMoreClick = { showOptionsMenu = true }
-                        )
+                        1 -> {
+                            val livePosMs by position.collectAsState()
+                            LyricsPage(
+                                song = song,
+                                lyrics = lyrics,
+                                fetchStatus = lyricsFetchStatus,
+                                currentPositionMs = livePosMs,
+                                onSeekTo = onSeekTo,
+                                onAddLyricsClick = onAddLyricsClick,
+                                onSearchLyricsClick = onSearchLyricsClick,
+                                onRetryLyricsClick = onRetryLyricsClick,
+                                onOffsetChange = onLyricsOffsetChange,
+                                onMoreClick = { showOptionsMenu = true }
+                            )
+                        }
 
                         2 -> QueuePage(
                             currentSong = song,
@@ -350,11 +375,28 @@ fun NowPlayingSheet(
                             showOptionsMenu = false
                             showSpeedDialog = true
                         }
-                        if (audioSession > 0) OptionDialogRow("Audio effects") {
+                        OptionDialogRow("Sound Studio") {
                             showOptionsMenu = false
-                            showAudioEffects = true
+                            if (onOpenSoundStudio != null) {
+                                onOpenSoundStudio()
+                            } else {
+                                showAudioEffects = true
+                            }
                         }
                         if (song.isOnline) {
+                            if (song.isDownloadPermitted() && onDownloadAction != null) {
+                                val dlLabel = when (downloadStatus) {
+                                    com.example.laya.playback.download.OnlineDownloadStatus.QUEUED,
+                                    com.example.laya.playback.download.OnlineDownloadStatus.DOWNLOADING -> "Cancel Download"
+                                    com.example.laya.playback.download.OnlineDownloadStatus.COMPLETED -> "Remove Download"
+                                    com.example.laya.playback.download.OnlineDownloadStatus.FAILED -> "Retry Download"
+                                    null, com.example.laya.playback.download.OnlineDownloadStatus.CANCELLED -> "Download for Offline"
+                                }
+                                OptionDialogRow(dlLabel) {
+                                    onDownloadAction(song)
+                                    showOptionsMenu = false
+                                }
+                            }
                             OptionDialogRow("Online autoplay ${if (isAutoplayEnabled) "on" else "off"}") {
                                 onToggleAutoplay()
                                 showOptionsMenu = false
@@ -368,7 +410,15 @@ fun NowPlayingSheet(
                                 showOptionsMenu = false
                             }
                         }
-                        OptionDialogRow("Sleep Timer") {
+                        val activeTimerSeconds = sleepTimerRemainingFlow?.collectAsState()?.value
+                            ?: sleepTimerRemainingSeconds
+                        val sleepLabel = when (sleepTimerMode) {
+                            SleepTimerMode.None -> "Sleep Timer"
+                            is SleepTimerMode.Minutes -> "Sleep Timer (${activeTimerSeconds / 60}m ${activeTimerSeconds % 60}s)"
+                            SleepTimerMode.EndOfSong -> "Sleep Timer (End of Song)"
+                            SleepTimerMode.EndOfQueue -> "Sleep Timer (End of Queue)"
+                        }
+                        OptionDialogRow(sleepLabel) {
                             showOptionsMenu = false
                             showSleepTimerDialog = true
                         }
@@ -486,6 +536,22 @@ fun NowPlayingSheet(
                 title = { Text("Sleep Timer", fontWeight = FontWeight.Bold) },
                 text = {
                     Column {
+                        if (sleepTimerMode != SleepTimerMode.None) {
+                            val activeTimerSeconds = sleepTimerRemainingFlow?.collectAsState()?.value
+                                ?: sleepTimerRemainingSeconds
+                            val activeText = when (sleepTimerMode) {
+                                is SleepTimerMode.Minutes -> "Active: ${activeTimerSeconds / 60}m ${activeTimerSeconds % 60}s remaining"
+                                SleepTimerMode.EndOfSong -> "Active: Stops after current song"
+                                SleepTimerMode.EndOfQueue -> "Active: Stops at end of queue"
+                                SleepTimerMode.None -> ""
+                            }
+                            Text(
+                                text = activeText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                        }
                         val timerMinutes = listOf(15, 30, 45, 60)
                         timerMinutes.forEach { mins ->
                             Row(
@@ -510,6 +576,17 @@ fun NowPlayingSheet(
                                 .padding(vertical = 10.dp)
                         ) {
                             Text("End of Current Song", style = MaterialTheme.typography.bodyLarge)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSleepTimerEndOfQueue()
+                                    showSleepTimerDialog = false
+                                }
+                                .padding(vertical = 10.dp)
+                        ) {
+                            Text("End of Queue", style = MaterialTheme.typography.bodyLarge)
                         }
                         Row(
                             modifier = Modifier
@@ -554,6 +631,7 @@ fun NowPlayingSheet(
                 extractor = audioMetadataExtractor,
                 onDismiss = { showSongInfoDialog = false }
             )
+        }
         }
     }
 }

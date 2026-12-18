@@ -72,9 +72,11 @@ import androidx.compose.ui.unit.sp
 import com.example.laya.data.local.preferences.PlayerLayout
 import com.example.laya.domain.model.Song
 import com.example.laya.domain.parser.ArtistCreditParser
+import com.example.laya.playback.download.OnlineDownloadStatus
 import com.example.laya.playback.player.RepeatMode as LayaRepeatMode
 import com.example.laya.ui.common.ArtworkImage
-import com.example.laya.ui.theme.LocalAccentColor
+import com.example.laya.ui.common.TrackDownloadStatusButton
+import com.example.laya.ui.theme.harmonyAccent
 import com.example.laya.ui.theme.LocalReducedMotion
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -116,10 +118,16 @@ fun PlayerPage(
     onMoreClick: () -> Unit,
     onQueueClick: () -> Unit = {},
     onGoToArtist: (String) -> Unit = {},
-    modifier: Modifier = Modifier
+    downloadStatus: OnlineDownloadStatus? = null,
+    downloadProgress: Float? = null,
+    onDownloadAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    positionFlow: kotlinx.coroutines.flow.StateFlow<Long>? = null,
+    durationFlow: kotlinx.coroutines.flow.StateFlow<Long>? = null,
+    lyrics: com.example.laya.domain.model.Lyrics? = null
 ) {
     if (song == null) return
-    val accent = LocalAccentColor.current
+    val accent = harmonyAccent(song?.isOnline == true)
     val reducedMotion = LocalReducedMotion.current
     val view = LocalView.current
     val tick: () -> Unit = { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
@@ -261,7 +269,7 @@ fun PlayerPage(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .heightIn(min = 24.dp)
-                            .clickable(enabled = !song.isOnline) {
+                            .clickable(enabled = song.artist.isNotBlank()) {
                                 tick()
                                 if (parsedArtists.size == 1) {
                                     onGoToArtist(parsedArtists[0].key)
@@ -269,6 +277,18 @@ fun PlayerPage(
                                     showArtistDialog = true
                                 }
                             }
+                    )
+                }
+
+                if (onDownloadAction != null && song.isDownloadPermitted()) {
+                    TrackDownloadStatusButton(
+                        song = song,
+                        status = downloadStatus,
+                        progressFraction = downloadProgress,
+                        onDownload = onDownloadAction,
+                        onCancel = onDownloadAction,
+                        onRetry = onDownloadAction,
+                        onRemove = onDownloadAction
                     )
                 }
 
@@ -294,13 +314,15 @@ fun PlayerPage(
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
-            // ---- Seek bar (self-contained, safe against unknown/negative durations) ----
+            // ---- Seek bar (self-contained, collects position/duration directly when flow provided) ----
             PlayerSeekBar(
                 currentPositionMs = currentPositionMs,
                 durationMs = durationMs,
                 onSeekTo = onSeekTo,
                 accent = accent,
-                bufferedPosition = bufferedPosition.takeIf { song.isOnline }
+                bufferedPosition = bufferedPosition.takeIf { song.isOnline },
+                positionFlow = positionFlow,
+                durationFlow = durationFlow
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -410,10 +432,22 @@ fun PlayerPage(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    val liveLyricsLine = if (lyrics != null && positionFlow != null) {
+                        val livePosMs by positionFlow.collectAsState()
+                        remember(lyrics, livePosMs) {
+                            val idx = com.example.laya.ui.lyrics.findActiveLyricIndex(
+                                lyrics.lines,
+                                livePosMs + lyrics.offsetMs
+                            )
+                            if (idx >= 0) lyrics.lines[idx].text else null
+                        }
+                    } else {
+                        miniLyricsText
+                    }
                     Text(
-                        text = miniLyricsText ?: "Tap to view lyrics",
+                        text = liveLyricsLine ?: "Tap to view lyrics",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (miniLyricsText != null) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (liveLyricsLine != null) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center
@@ -512,10 +546,14 @@ private fun PlayerSeekBar(
     onSeekTo: (Long) -> Unit,
     accent: Color,
     modifier: Modifier = Modifier,
-    bufferedPosition: kotlinx.coroutines.flow.StateFlow<Long>? = null
+    bufferedPosition: kotlinx.coroutines.flow.StateFlow<Long>? = null,
+    positionFlow: kotlinx.coroutines.flow.StateFlow<Long>? = null,
+    durationFlow: kotlinx.coroutines.flow.StateFlow<Long>? = null
 ) {
-    val safeDuration = durationMs.coerceAtLeast(0L)
-    val safePosition = if (safeDuration > 0L) currentPositionMs.coerceIn(0L, safeDuration) else 0L
+    val activePosMs = if (positionFlow != null) positionFlow.collectAsState().value else currentPositionMs
+    val activeDurMs = if (durationFlow != null) durationFlow.collectAsState().value else durationMs
+    val safeDuration = activeDurMs.coerceAtLeast(0L)
+    val safePosition = if (safeDuration > 0L) activePosMs.coerceIn(0L, safeDuration) else 0L
     val playedFraction =
         if (safeDuration > 0L) safePosition.toFloat() / safeDuration.toFloat() else 0f
 

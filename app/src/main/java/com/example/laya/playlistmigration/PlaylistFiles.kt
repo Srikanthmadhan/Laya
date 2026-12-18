@@ -284,6 +284,48 @@ internal object PlaylistFiles {
         if (row.isNotEmpty() || field.isNotEmpty() || closed) endRow()
         return rows
     }
+
+    private val spotifyUrlRegex = Regex("(?:https?://open\\.spotify\\.com/playlist/|spotify:playlist:)([A-Za-z0-9]{10,40})")
+    private val nextDataRegex = Regex("<script[^>]*id=\"__NEXT_DATA__\"[^>]*>(\\{.*?\\})</script>", RegexOption.DOT_MATCHES_ALL)
+
+    fun extractSpotifyPlaylistId(input: String): String? =
+        spotifyUrlRegex.find(input.trim())?.groupValues?.getOrNull(1)
+
+    fun parseSpotifyEmbedHtml(html: String): List<ImportPlaylist> {
+        val rawJson = nextDataRegex.find(html)?.groupValues?.getOrNull(1)
+            ?: error("Spotify did not return public track data for that link. Export a CSV via Exportify and import the file instead.")
+        val root = Json.parseToJsonElement(rawJson) as? JsonObject
+            ?: error("Spotify embed payload was unreadable. Try exporting a CSV via Exportify.")
+        val entity = (((((root["props"] as? JsonObject)
+            ?.get("pageProps") as? JsonObject)
+            ?.get("state") as? JsonObject)
+            ?.get("data") as? JsonObject)
+            ?.get("entity") as? JsonObject)
+            ?: error("This Spotify playlist is private or empty. Export a CSV via Exportify instead.")
+        val playlistName = (entity["name"] as? JsonPrimitive)?.contentOrNull?.trim()
+            ?.takeIf(String::isNotBlank) ?: (entity["title"] as? JsonPrimitive)?.contentOrNull?.trim()
+            ?: "Spotify playlist"
+        val rawTracks = entity["trackList"] as? JsonArray ?: emptyList()
+        val tracks = rawTracks.mapIndexedNotNull { index, el ->
+            val obj = el as? JsonObject ?: return@mapIndexedNotNull null
+            val title = (obj["title"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotBlank)
+                ?: return@mapIndexedNotNull null
+            val subtitle = (obj["subtitle"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val duration = (obj["duration"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.takeIf { it > 0 }
+            val uri = (obj["uri"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotBlank)
+            ImportTrack(
+                title = title,
+                artists = migrationArtistCredits(subtitle),
+                durationMs = duration,
+                sourceTrackUri = uri,
+                playlistPosition = index
+            )
+        }
+        require(tracks.isNotEmpty()) {
+            "No tracks were listed in this Spotify playlist preview. Export a CSV via Exportify instead."
+        }
+        return listOf(ImportPlaylist(playlistName, tracks))
+    }
 }
 
 

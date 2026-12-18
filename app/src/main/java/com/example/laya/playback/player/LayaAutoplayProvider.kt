@@ -6,7 +6,9 @@ import com.example.laya.data.local.preferences.RecommendationPreferences
 import com.example.laya.data.repository.MusicRepository
 import com.example.laya.domain.model.Song
 import com.example.laya.domain.parser.ArtistCreditParser
+import com.example.laya.recommendation.ResonanceRepository
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -18,7 +20,8 @@ class LayaAutoplayProvider @Inject constructor(
     private val musicRepository: MusicRepository,
     private val insightsDao: InsightsDao,
     private val playlistDao: PlaylistDao,
-    private val preferences: RecommendationPreferences
+    private val preferences: RecommendationPreferences,
+    private val resonance: ResonanceRepository
 ) : SessionAutoplayProvider {
     @Volatile private var recordings = emptyMap<String, RecordingIdentity>()
     fun recording(key: String): RecordingIdentity? = recordings[key]
@@ -27,18 +30,34 @@ class LayaAutoplayProvider @Inject constructor(
         val history = preferences.read()
         val events = insightsDao.getRecommendationStats(System.currentTimeMillis() - 90L * 86_400_000)
         val playlistKeys = playlistDao.getPlaylistTrackKeys().toSet()
-        val recent = insightsDao.getRecentSessionSongKeys().take(12).toSet()
+        val recentKeys = insightsDao.getRecentSessionSongKeys()
         val available = musicRepository.getAllSongs().first().filter { it.isAvailable && !it.isOnline }
-        val missingKeys = request.excludedKeys + recent + history.excludedTracks + request.anchorKey
+        val missingKeys = request.excludedKeys + recentKeys + history.excludedTracks + request.anchorKey + request.currentKey
         val availableKeys = available.mapTo(mutableSetOf(), Song::stableSongKey)
         val missing = musicRepository.getSongsByKeys((missingKeys - availableKeys).toList())
+        val library = available.associateBy(Song::stableSongKey) + missing
+        val anchor = library[request.anchorKey] ?: return emptyList()
+        val identities = withContext(Dispatchers.Default) { library.mapValues { it.value.recordingIdentity() } }
+        recordings = identities
+        val recent = recentRecordingKeys(recentKeys, identities::get)
+        val excluded = request.excludedKeys + recent + history.excludedTracks + request.currentKey
+
+        if (history.personalizationEnabled) {
+            try {
+                val resonant = resonance.recommendOffline(
+                    anchor, excluded, request.sessionKeys, request.count,
+                    excludedRecordings = excluded.mapNotNull(identities::get)
+                )
+                if (resonant.isNotEmpty()) return resonant.map { it.song.stableSongKey }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Safe fallback to deterministic baseline ranking below
+            }
+        }
+
         return withContext(Dispatchers.Default) {
-            val library = available.associateBy(Song::stableSongKey) + missing
-            val identities = library.mapValues { it.value.recordingIdentity() }
-            recordings = identities
-            val anchor = library[request.anchorKey] ?: return@withContext emptyList()
-            val stats = events.associateBy { it.songKey }
-            val excluded = request.excludedKeys + recent + history.excludedTracks
+            val stats = if (history.personalizationEnabled) events.associateBy { it.songKey } else emptyMap()
             val seen = RecordingIndex(excluded.mapNotNull(identities::get))
             val artists = library.mapValues { (_, song) ->
                 ArtistCreditParser.parse(song.artist, song.title).map { catalogText(it.name) }.filter(String::isNotBlank)
@@ -68,9 +87,9 @@ class LayaAutoplayProvider @Inject constructor(
                 val score = (if (sameArtist) 34 else 0) + (if (sameAlbum) 40 else 0) +
                     (if (sameGenre) 24 else 0) + (if (closeYear) 6 else 0) +
                     session.count { sameMetadata(it.genre, song.genre) || sameMetadata(it.artist, song.artist) } * 2 +
-                    (if (song.isLiked) 10 else 0) + (if (key in playlistKeys) 8 else 0) +
-                    (if (artistKeys.any(favouriteArtists::contains)) 5 else 0) +
-                    song.playCount.coerceAtMost(5) + (stats[key]?.completions ?: 0).coerceAtMost(6) * 3 -
+                    (if (history.personalizationEnabled && song.isLiked) 10 else 0) + (if (history.personalizationEnabled && key in playlistKeys) 8 else 0) +
+                    (if (history.personalizationEnabled && artistKeys.any(favouriteArtists::contains)) 5 else 0) +
+                    (if (history.personalizationEnabled) song.playCount.coerceAtMost(5) else 0) + (stats[key]?.completions ?: 0).coerceAtMost(6) * 3 -
                     (stats[key]?.skips ?: 0).coerceAtMost(8) * 8 - (if (isAlternateVersion(song)) 15 else 0)
                 if (score < 19) null else song to score
             }.sortedWith(compareByDescending<Pair<Song, Int>> { it.second }.thenBy { it.first.stableSongKey })

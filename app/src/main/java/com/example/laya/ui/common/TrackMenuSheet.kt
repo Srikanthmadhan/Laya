@@ -64,7 +64,11 @@ fun TrackMenuSheet(
     onAddLyrics: () -> Unit,
     onRemoveLyrics: () -> Unit,
     onDownload: () -> Unit,
+    downloadStatus: com.example.laya.playback.download.OnlineDownloadStatus? = null,
     onShowSongInfo: () -> Unit,
+    onWhyThisSong: (() -> Unit)? = null,
+    onNotInterested: (() -> Unit)? = null,
+    onMoreLikeThis: (() -> Unit)? = null,
     onRestoreRecommendation: (() -> Unit)? = null
 ) {
     if (song == null) return
@@ -179,15 +183,17 @@ fun TrackMenuSheet(
                 }
             )
 
-            TrackMenuItem(
-                icon = Icons.Default.Subtitles,
-                title = "Add / Replace Lyrics (.lrc / .txt)",
-                onClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    onAddLyrics()
-                    onDismiss()
-                }
-            )
+            if (!song.isOnline) {
+                TrackMenuItem(
+                    icon = Icons.Default.Subtitles,
+                    title = "Add / Replace Lyrics (.lrc / .txt)",
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onAddLyrics()
+                        onDismiss()
+                    }
+                )
+            }
 
             TrackMenuItem(
                 icon = Icons.Outlined.Delete,
@@ -199,10 +205,17 @@ fun TrackMenuSheet(
                 }
             )
 
-            if (song.isOnline) {
+            if (song.isOnline && song.isDownloadPermitted()) {
+                val label = when (downloadStatus) {
+                    com.example.laya.playback.download.OnlineDownloadStatus.QUEUED,
+                    com.example.laya.playback.download.OnlineDownloadStatus.DOWNLOADING -> "Cancel Download"
+                    com.example.laya.playback.download.OnlineDownloadStatus.COMPLETED -> "Remove Download"
+                    com.example.laya.playback.download.OnlineDownloadStatus.FAILED -> "Retry Download"
+                    null, com.example.laya.playback.download.OnlineDownloadStatus.CANCELLED -> "Download for Offline"
+                }
                 TrackMenuItem(
                     icon = Icons.Default.Download,
-                    title = "Download for Offline",
+                    title = label,
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         onDownload()
@@ -225,6 +238,41 @@ fun TrackMenuSheet(
                     onDismiss()
                 }
             )
+
+            if (onWhyThisSong != null) {
+                TrackMenuItem(
+                    icon = Icons.Default.Info,
+                    title = "Why this song?",
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onWhyThisSong()
+                        onDismiss()
+                    }
+                )
+            }
+
+            if (onMoreLikeThis != null) {
+                TrackMenuItem(
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    title = "More like this",
+                    onClick = {
+                        onMoreLikeThis()
+                        onDismiss()
+                    }
+                )
+            }
+
+            if (onNotInterested != null) {
+                TrackMenuItem(
+                    icon = Icons.Outlined.Delete,
+                    title = "Not interested",
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onNotInterested()
+                        onDismiss()
+                    }
+                )
+            }
 
             if (onRestoreRecommendation != null) {
                 TrackMenuItem(

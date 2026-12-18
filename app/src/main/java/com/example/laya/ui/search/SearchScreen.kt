@@ -30,6 +30,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,26 +44,53 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.example.laya.data.remote.ArtistDiscographyKind
+import com.example.laya.data.remote.LayaCataloguePlaylist
 import com.example.laya.domain.model.Song
 import com.example.laya.ui.common.ArtworkImage
 import com.example.laya.ui.common.TrackRow
+import com.example.laya.ui.theme.HarmonyAccentScope
 import com.example.laya.ui.theme.LocalAccentColor
+import com.example.laya.ui.online.CollectionKind
+import com.example.laya.ui.online.OnlineCollection
+import com.example.laya.ui.online.artistCollections
+import com.example.laya.ui.online.artistProfileContent
+import com.example.laya.ui.online.CataloguePlaylistDialog
+import com.example.laya.ui.online.knownCollections
+import com.example.laya.ui.online.catalogueCollections
+import com.example.laya.ui.online.matchingPersonalPlaylistsForArtist
+import com.example.laya.ui.online.rememberAlbumCollection
+import com.example.laya.ui.online.rememberArtistProfile
+import com.example.laya.ui.online.AlbumCollectionStatus
+import com.example.laya.ui.online.songs
+import com.example.laya.playback.player.catalogText
 
 @Composable
 fun SearchScreen(
     onSongClick: (Song) -> Unit,
     onAlbumClick: (String) -> Unit,
     onArtistClick: (String) -> Unit,
+    onPlaylistClick: (Long) -> Unit,
+    onCollectionPlay: (List<Song>, String) -> Unit,
+    onCollectionPlayAt: (List<Song>, Int, String, Boolean?) -> Unit = { songs, startIndex, title, _ ->
+        onCollectionPlay(songs.drop(startIndex), title)
+    },
     onGenreClick: (String) -> Unit,
     onFolderClick: (String) -> Unit,
     onTrackMoreClick: (Song) -> Unit,
@@ -79,6 +109,82 @@ fun SearchScreen(
     val genres by viewModel.genres.collectAsState()
     val folders by viewModel.folders.collectAsState()
     val recentSearches by viewModel.recentSearches.collectAsState()
+    val source by viewModel.source.collectAsState()
+    HarmonyAccentScope(online = source == SearchScope.ONLINE) {
+    val localStatus by viewModel.localStatus.collectAsState()
+    val remote by viewModel.remote.collectAsState()
+    val online by viewModel.online.collectAsState()
+    val onlineSongs = remote.songs.takeIf { remote.query == query.trim() }.orEmpty()
+    val pairedSongs = remember(source, songResults, onlineSongs) {
+        if (source == SearchScope.ALL) crossSourceMatches(songResults, onlineSongs) else emptyList()
+    }
+    val pairedOffline = remember(pairedSongs) { pairedSongs.mapTo(hashSetOf()) { it.first.stableSongKey } }
+    val pairedOnline = remember(pairedSongs) { pairedSongs.mapTo(hashSetOf()) { it.second.stableSongKey } }
+    var selection by rememberSaveable { mutableStateOf<String?>(null) }
+    var artistSongQuery by rememberSaveable(selection) { mutableStateOf("") }
+    var showAllTopSongs by rememberSaveable(selection) { mutableStateOf(false) }
+    var discographyFilter by rememberSaveable(selection) { mutableStateOf<ArtistDiscographyKind?>(null) }
+    var activeCataloguePlaylist by remember { mutableStateOf<LayaCataloguePlaylist?>(null) }
+    val onlinePlaylists = remember(online, query) { online.playlists.sortedMatches(query) { listOf(it.name) } }
+    val collections = remember(online, onlineSongs, remote.albums, remote.artists, query) {
+        val artists = artistCollections(
+            creditedArtistCollections(onlineSongs + online.songs(online.tracks.keys.toList())),
+            remote.artists.takeIf { remote.query == query.trim() }.orEmpty()
+        )
+        val albums = catalogueCollections(knownCollections(online, onlineSongs, CollectionKind.ALBUM),
+            remote.albums.takeIf { remote.query == query.trim() }.orEmpty())
+        val matches = (artists + albums).sortedMatches(query) { listOf(it.title) }
+        val providerIds = remote.albums.takeIf { remote.query == query.trim() }.orEmpty().map { it.id }.toSet()
+        val providerArtistIds = remote.artists.takeIf { remote.query == query.trim() }.orEmpty().map { it.id }.toSet()
+        (matches +
+            albums.filter { it.albumId in providerIds } +
+            artists.filter { it.artistId in providerArtistIds }).distinctBy { it.kind to it.key }
+    }
+    val visibleCollections = collections.filter {
+        categoryFilter == SearchResultCategory.ALL ||
+            (it.kind == CollectionKind.ARTIST && categoryFilter == SearchResultCategory.ARTISTS) ||
+            (it.kind == CollectionKind.ALBUM && categoryFilter == SearchResultCategory.ALBUMS)
+    }
+    val hasOnlineResults = when (categoryFilter) {
+        SearchResultCategory.SONGS -> onlineSongs.isNotEmpty()
+        SearchResultCategory.ARTISTS, SearchResultCategory.ALBUMS -> visibleCollections.isNotEmpty()
+        SearchResultCategory.PLAYLISTS -> onlinePlaylists.isNotEmpty()
+        SearchResultCategory.ALL -> onlineSongs.isNotEmpty() || visibleCollections.isNotEmpty() || onlinePlaylists.isNotEmpty()
+        SearchResultCategory.LYRICS -> false
+    }
+    val selectedCollection = collections.firstOrNull { "${it.kind.name}:${it.key}" == selection }
+        ?: selection?.let { sel ->
+            when {
+                sel.startsWith("ALBUM:album:") -> {
+                    val albumId = sel.removePrefix("ALBUM:album:")
+                    OnlineCollection("album:$albumId", "Album", "", null, emptyList(), CollectionKind.ALBUM, 0, albumId = albumId)
+                }
+                sel.startsWith("ARTIST:artist:") -> {
+                    val artistId = sel.removePrefix("ARTIST:artist:")
+                    OnlineCollection("artist:$artistId", "Artist", "", null, emptyList(), CollectionKind.ARTIST, 0, artistId = artistId)
+                }
+                else -> null
+            }
+        }
+    val selectedPlaylist = onlinePlaylists.firstOrNull { "playlist:${it.id}" == selection }
+    val detailTitle = selectedCollection?.title ?: selectedPlaylist?.name
+    val (albumState, retryAlbum) = rememberAlbumCollection(selectedCollection, viewModel::fetchAlbum)
+    val artistController = rememberArtistProfile(selectedCollection, viewModel::fetchArtist, viewModel::loadMoreArtistSongs)
+    val detailSongs = if (selectedCollection?.kind == CollectionKind.ALBUM && albumState.loading) {
+        emptyList()
+    } else {
+        albumState.songs(selectedCollection?.songs ?: selectedPlaylist?.let { online.songs(it.keys) }.orEmpty())
+    }
+    val playableSongs = detailSongs.filter(Song::isAvailable)
+    val hasOfflineResults = when (categoryFilter) {
+        SearchResultCategory.SONGS -> songResults.isNotEmpty()
+        SearchResultCategory.ALBUMS -> albumResults.isNotEmpty()
+        SearchResultCategory.ARTISTS -> artistResults.isNotEmpty()
+        SearchResultCategory.PLAYLISTS -> playlistResults.isNotEmpty()
+        SearchResultCategory.LYRICS -> lyricsResults.isNotEmpty()
+        SearchResultCategory.ALL -> songResults.isNotEmpty() || albumResults.isNotEmpty() ||
+            artistResults.isNotEmpty() || playlistResults.isNotEmpty() || lyricsResults.isNotEmpty()
+    }
 
     val accent = LocalAccentColor.current
     val view = LocalView.current
@@ -88,7 +194,91 @@ fun SearchScreen(
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        // Search Input Bar
+        BackHandler(enabled = detailTitle != null) { selection = null }
+        activeCataloguePlaylist?.let { catPlaylist ->
+            CataloguePlaylistDialog(
+                playlist = catPlaylist,
+                fetchDetails = viewModel::fetchCataloguePlaylist,
+                onDismiss = { activeCataloguePlaylist = null },
+                onPlayAt = onCollectionPlayAt
+            )
+        }
+        if (detailTitle != null) {
+            LazyColumn(contentPadding = PaddingValues(bottom = 120.dp)) {
+                item {
+                    TextButton(onClick = { selection = null }) { Text("Back to search") }
+                }
+                if (selectedCollection?.kind == CollectionKind.ARTIST) {
+                    val artistName = artistController.state.profile?.artist?.name ?: selectedCollection.title
+                    val artistId = artistController.state.profile?.artist?.id ?: selectedCollection.artistId
+                    val followed = online.favouriteArtists.any { catalogText(it) == catalogText(artistName) }
+                    val personal = matchingPersonalPlaylistsForArtist(
+                        online.playlists,
+                        online::songs,
+                        artistId,
+                        artistName
+                    )
+                    artistProfileContent(
+                        collection = selectedCollection,
+                        controller = artistController,
+                        personalPlaylists = personal,
+                        personalPlaylistArtwork = { online.songs(it.keys.take(4)) },
+                        favourite = followed,
+                        showAllTopSongs = showAllTopSongs,
+                        onToggleTopSongs = { showAllTopSongs = !showAllTopSongs },
+                        songQuery = artistSongQuery,
+                        onSongQueryChange = { artistSongQuery = it },
+                        discographyFilter = discographyFilter,
+                        onDiscographyFilterChange = { discographyFilter = it },
+                        onFavourite = { viewModel.toggleArtist(artistName, artistController.state.profile?.songs ?: selectedCollection.songs) },
+                        onRadio = { songs, title -> onCollectionPlay(songs, title) },
+                        onPlayAt = onCollectionPlayAt,
+                        onOpenAlbum = { album -> selection = "ALBUM:album:${album.id}" },
+                        onOpenArtist = { rel -> selection = "ARTIST:artist:${rel.id}" },
+                        onOpenPersonalPlaylist = { id -> selection = "playlist:$id" },
+                        onOpenCataloguePlaylist = { pl -> activeCataloguePlaylist = pl }
+                    ) { song, onPlay ->
+                        OnlineSearchTrack(song, { onPlay() }, viewModel)
+                    }
+                } else {
+                    item {
+                        selectedCollection?.let { collection ->
+                            Box(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                                ArtworkImage(
+                                    artworkUri = collection.artwork,
+                                    size = 112.dp,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                            }
+                        }
+                        val headerTitle = albumState.details?.album?.title ?: detailTitle
+                        Text(headerTitle, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineMedium)
+                        Text(
+                            if (selectedCollection?.kind == CollectionKind.ALBUM) "Online album" else "Online playlist",
+                            Modifier.padding(horizontal = 20.dp)
+                        )
+                        Box(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) { AlbumCollectionStatus(albumState, selectedCollection?.songs?.size ?: 0, retryAlbum) }
+                        Row(Modifier.padding(horizontal = 12.dp)) {
+                            TextButton(enabled = !albumState.loading && playableSongs.isNotEmpty(), onClick = { onCollectionPlay(playableSongs, headerTitle) }) { Text("Play") }
+                            TextButton(enabled = !albumState.loading && playableSongs.isNotEmpty(), onClick = {
+                                onCollectionPlayAt(playableSongs, playableSongs.indices.random(), headerTitle, true)
+                            }) { Text("Shuffle") }
+                        }
+                    }
+                    items(detailSongs) { song ->
+                        val headerTitle = albumState.details?.album?.title ?: detailTitle
+                        OnlineSearchTrack(song, { clicked ->
+                            val startIdx = playableSongs.indexOfFirst { it.stableSongKey == clicked.stableSongKey }
+                            if (startIdx >= 0) {
+                                onCollectionPlayAt(playableSongs, startIdx, headerTitle, null)
+                            }
+                        }, viewModel)
+                    }
+                }
+            }
+            return@Column
+        }
+
         OutlinedTextField(
             value = query,
             onValueChange = { viewModel.searchQuery.value = it },
@@ -116,8 +306,25 @@ fun SearchScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         )
 
-        // Category filter chips if query is not empty
         if (query.isNotBlank()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(SearchScope.entries) { option ->
+                    FilterChip(
+                        selected = source == option,
+                        onClick = { viewModel.source.value = option },
+                        modifier = Modifier.testTag("search-scope-${option.name}"),
+                        label = { Text(option.name.lowercase().replaceFirstChar(Char::uppercase)) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = accent,
+                            selectedLabelColor = MaterialTheme.colorScheme.background
+                        ),
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                }
+            }
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -132,6 +339,7 @@ fun SearchScreen(
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             viewModel.categoryFilter.value = cat
                         },
+                        modifier = Modifier.testTag("search-category-${cat.name}"),
                         label = { Text(cat.name.lowercase().replaceFirstChar { it.uppercase() }) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -194,10 +402,14 @@ fun SearchScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             IconButton(
-                                onClick = { viewModel.removeRecentSearch(recent) },
-                                modifier = Modifier.size(24.dp)
+                                onClick = { viewModel.removeRecentSearch(recent) }
                             ) {
-                                Icon(Icons.Default.Close, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Delete",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }
@@ -269,30 +481,60 @@ fun SearchScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 120.dp)
             ) {
+                if (source != SearchScope.ONLINE && (localStatus != LocalSearchStatus.READY || !hasOfflineResults)) {
+                    item {
+                        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                            when (localStatus) {
+                                LocalSearchStatus.LOADING -> Text("Searching offline library…")
+                                LocalSearchStatus.READY -> Text("No offline results")
+                                LocalSearchStatus.FAILED -> {
+                                    Text("Offline search is unavailable")
+                                    TextButton(onClick = viewModel::retryLocalSearch) { Text("Retry offline search") }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (pairedSongs.isNotEmpty() && categoryFilter in setOf(SearchResultCategory.ALL, SearchResultCategory.SONGS)) {
+                    item {
+                        Text("Available offline and online", Modifier.padding(start = 20.dp, top = 12.dp),
+                            style = MaterialTheme.typography.titleMedium)
+                    }
+                    items(pairedSongs, key = { "pair:${it.first.stableSongKey}" }) { (localSong, onlineSong) ->
+                        Column {
+                            TrackRow(localSong, isCurrentSong = false, isPlaying = false,
+                                onClick = { onSongClick(localSong) }, onMoreClick = { onTrackMoreClick(localSong) },
+                                detail = "Offline")
+                            OnlineSearchTrack(onlineSong, onSongClick, viewModel)
+                        }
+                    }
+                }
                 // Songs section
-                if (songResults.isNotEmpty() && (categoryFilter == SearchResultCategory.ALL || categoryFilter == SearchResultCategory.SONGS)) {
+                val unmatchedOffline = songResults.filterNot { it.stableSongKey in pairedOffline }
+                if (source != SearchScope.ONLINE && unmatchedOffline.isNotEmpty() && (categoryFilter == SearchResultCategory.ALL || categoryFilter == SearchResultCategory.SONGS)) {
                     item {
                         Text(
-                            text = "Songs (${songResults.size})",
+                            text = "Offline songs (${unmatchedOffline.size})",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                         )
                     }
 
-                    items(songResults) { song ->
+                    items(unmatchedOffline) { song ->
                         TrackRow(
                             song = song,
                             isCurrentSong = false,
                             isPlaying = false,
                             onClick = { onSongClick(song) },
-                            onMoreClick = { onTrackMoreClick(song) }
+                            onMoreClick = { onTrackMoreClick(song) },
+                            detail = "Offline"
                         )
                     }
                 }
 
                 // Lyrics Matches Section (FTS inside lyrics!)
-                if (lyricsResults.isNotEmpty() && (categoryFilter == SearchResultCategory.ALL || categoryFilter == SearchResultCategory.LYRICS)) {
+                if (source != SearchScope.ONLINE && lyricsResults.isNotEmpty() && (categoryFilter == SearchResultCategory.ALL || categoryFilter == SearchResultCategory.LYRICS)) {
                     item {
                         Text(
                             text = "Lyrics Matches (${lyricsResults.size})",
@@ -316,7 +558,7 @@ fun SearchScreen(
                 }
 
                 // Albums section
-                if (albumResults.isNotEmpty() && (categoryFilter == SearchResultCategory.ALL || categoryFilter == SearchResultCategory.ALBUMS)) {
+                if (source != SearchScope.ONLINE && albumResults.isNotEmpty() && (categoryFilter == SearchResultCategory.ALL || categoryFilter == SearchResultCategory.ALBUMS)) {
                     item {
                         Text(
                             text = "Albums (${albumResults.size})",
@@ -345,7 +587,7 @@ fun SearchScreen(
                 }
 
                 // Artists section
-                if (artistResults.isNotEmpty() && (categoryFilter == SearchResultCategory.ALL || categoryFilter == SearchResultCategory.ARTISTS)) {
+                if (source != SearchScope.ONLINE && artistResults.isNotEmpty() && (categoryFilter == SearchResultCategory.ALL || categoryFilter == SearchResultCategory.ARTISTS)) {
                     item {
                         Text(
                             text = "Artists (${artistResults.size})",
@@ -372,7 +614,71 @@ fun SearchScreen(
                         }
                     }
                 }
+                if (source != SearchScope.ONLINE && categoryFilter in setOf(SearchResultCategory.ALL, SearchResultCategory.PLAYLISTS)) {
+                    items(playlistResults, key = { "local-playlist:${it.id}" }) { playlist ->
+                        TextButton(onClick = { onPlaylistClick(playlist.id) }, modifier = Modifier.padding(horizontal = 12.dp)) {
+                            Text("${playlist.name} • Offline playlist")
+                        }
+                    }
+                }
+                if (source != SearchScope.OFFLINE && categoryFilter != SearchResultCategory.LYRICS) {
+                    if (categoryFilter in setOf(SearchResultCategory.ALL, SearchResultCategory.SONGS)) {
+                        items(onlineSongs.filterNot { it.stableSongKey in pairedOnline }, key = { it.stableSongKey }) { song ->
+                            OnlineSearchTrack(song, onSongClick, viewModel)
+                        }
+                    }
+                    items(visibleCollections, key = { "${it.kind.name}:${it.key}" }) { collection ->
+                        Row(Modifier.fillMaxWidth().clickable {
+                            selection = "${collection.kind.name}:${collection.key}"
+                        }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ArtworkImage(artworkUri = collection.artwork, size = 48.dp)
+                            Text("${collection.title} • Online ${collection.kind.name.lowercase()}",
+                                Modifier.padding(start = 12.dp))
+                        }
+                    }
+                    if (categoryFilter in setOf(SearchResultCategory.ALL, SearchResultCategory.PLAYLISTS)) {
+                        items(onlinePlaylists, key = { "online-playlist:${it.id}" }) { playlist ->
+                            TextButton(onClick = { selection = "playlist:${playlist.id}" },
+                                modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text("${playlist.name} • Online playlist")
+                            }
+                        }
+                    }
+                    if (remote.query == query.trim()) item {
+                        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                            when {
+                                remote.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                                remote.failed -> {
+                                    Text(if (hasOnlineResults) "Some online results are unavailable" else "Online search is unavailable")
+                                    TextButton(onClick = { viewModel.loadRemote() }) { Text("Retry") }
+                                }
+                                remote.nextPage != null -> TextButton(onClick = { viewModel.loadRemote() }) { Text("Load more online results") }
+                                !hasOnlineResults -> Text("No online results")
+                            }
+                        }
+                    }
+                }
             }
+        }
+    }
+    }
+}
+
+@Composable
+private fun OnlineSearchTrack(song: Song, onPlay: (Song) -> Unit, viewModel: SearchViewModel) {
+    var expanded by remember(song.stableSongKey) { mutableStateOf(false) }
+    Box {
+        TrackRow(song, isCurrentSong = false, isPlaying = false, onClick = { onPlay(song) },
+            onMoreClick = { expanded = true }, detail = "Online")
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(text = { Text("Play next") }, onClick = {
+                viewModel.playNext(song)
+                expanded = false
+            })
+            DropdownMenuItem(text = { Text("Add to queue") }, onClick = {
+                viewModel.addToQueue(song)
+                expanded = false
+            })
         }
     }
 }

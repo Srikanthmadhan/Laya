@@ -1,6 +1,38 @@
 package com.example.laya.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+
+@Composable
+internal fun harmonyAccent(online: Boolean): Color {
+    val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    return when {
+        light && online -> Color(0xFF355C84)
+        light -> Color(0xFF454545)
+        online -> Color(0xFF91B6DC)
+        else -> Color(0xFFE5E5E5)
+    }
+}
+
+@Composable
+internal fun HarmonyAccentScope(online: Boolean, content: @Composable () -> Unit) {
+    val accent = harmonyAccent(online)
+    val onAccent = if (accent.luminance() > 0.5f) Color.Black else Color.White
+    val scheme = MaterialTheme.colorScheme.copy(
+        primary = accent,
+        onPrimary = onAccent,
+        primaryContainer = accent.copy(alpha = 0.2f),
+        onPrimaryContainer = accent,
+        secondary = accent,
+        onSecondary = onAccent
+    )
+    CompositionLocalProvider(LocalAccentColor provides accent) {
+        MaterialTheme(colorScheme = scheme, content = content)
+    }
+}
 
 enum class AccentColor(val displayName: String, val color: Color, val hex: String) {
     EMERALD("Emerald Green", Color(0xFF10B981), "#10B981"),

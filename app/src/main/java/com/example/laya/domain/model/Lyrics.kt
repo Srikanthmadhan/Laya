@@ -5,7 +5,11 @@ data class Lyrics(
     val rawText: String,
     val isSynced: Boolean = false,
     val offsetMs: Long = 0,
-    val lines: List<LyricsLine> = emptyList()
+    val lines: List<LyricsLine> = emptyList(),
+    val source: String = "MANUAL",
+    val isInstrumental: Boolean = false,
+    val matchedTrackName: String = "",
+    val matchedArtistName: String = ""
 )
 
 data class LyricsLine(

@@ -181,6 +181,10 @@ class OnlineLibraryRepository @Inject constructor(private val database: LayaData
     suspend fun createPlaylist(name: String, song: Song? = null) =
         savePlaylist(name, listOfNotNull(song))
 
+    internal suspend fun cacheSong(song: Song) = edit { state ->
+        if (song.isOnline) state.withSong(song) else state
+    }
+
     suspend fun savePlaylist(name: String, songs: List<Song>, description: String = "", artwork: String? = null) = edit { state ->
         val title = name.trim()
         if (title.isEmpty()) state else {
@@ -296,6 +300,11 @@ class OnlineLibraryRepository @Inject constructor(private val database: LayaData
 
     suspend fun clearSearches() = edit { it.copy(searches = emptyList()) }
 
+    suspend fun clearListeningHistory() = database.withTransaction {
+        activity.clearAllHours()
+        edit { it.copy(recentTracks = emptyList(), listening = emptyList()) }
+    }
+
     fun record(
         song: Song, elapsedMs: Long, estimatedBytes: Long, played: Boolean, skipped: Boolean,
         completed: Boolean = false, completionPercent: Int? = null
@@ -313,8 +322,8 @@ class OnlineLibraryRepository @Inject constructor(private val database: LayaData
             database.withTransaction { hours.forEach { recordHour(it) } }
             edit { state ->
                 val key = song.stableSongKey
-                val recent = if (hours.any { it.listenedMs > 0L } && state.recentTracks.firstOrNull() != key) {
-                    (listOf(key) + (state.recentTracks - key)).take(50)
+                val recent = if (hours.any { it.plays > 0 } && state.recentTracks.firstOrNull() != key) {
+                    (listOf(key) + (state.recentTracks - key)).take(120)
                 } else state.recentTracks
                 state.withSong(song).copy(recentTracks = recent)
             }
@@ -335,7 +344,8 @@ class OnlineLibraryRepository @Inject constructor(private val database: LayaData
         val updated = LayaOnlineTrack.fromSong(song).let { track ->
             track.copy(
                 traits = JsonObject(previous?.traits.orEmpty() + track.traits.orEmpty()),
-                image = track.image ?: previous?.image
+                image = track.image ?: previous?.image,
+                catalogueAlbumId = track.catalogueAlbumId ?: previous?.catalogueAlbumId
             )
         }
         return if (updated == previous) this else copy(tracks = tracks + (key to updated))

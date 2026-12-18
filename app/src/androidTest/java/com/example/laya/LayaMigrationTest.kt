@@ -21,7 +21,7 @@ class LayaMigrationTest {
     fun existingVersionsRetainUserDataAndRemoveOnlyInvalidPlaylistOwners() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        for (version in 1..5) {
+        for (version in 1..6) {
             val schema = instrumentation.context.assets
                 .open("com.example.laya.data.local.db.LayaDatabase/${if (version >= 4) version else 3}.json")
                 .bufferedReader().use { JSONObject(it.readText()).getJSONObject("database") }
@@ -48,8 +48,17 @@ class LayaMigrationTest {
                     if (version < 4) legacy.execSQL("INSERT INTO playlist_songs VALUES (99, 'track', 0)")
                     legacy.execSQL("INSERT INTO lyrics VALUES ('track', 'Manually added lyrics', 0, 100, '[]', 0)")
                     legacy.execSQL("INSERT INTO play_events (id, songKey, songTitle, artist, startTimeMs, listenedMs, durationMs, isCompleted, isSkipped, isOnline) VALUES (1, 'track', 'Song', 'Artist', 1000, 900, 1234, 1, 0, 0)")
-                    if (version == 5) {
+                    if (version >= 5) {
                         legacy.execSQL("""INSERT INTO online_state VALUES ('library', '{"listening":[{"day":"2026-12-01","key":"jiosaavn:archive","listenedMs":60000}]}')""")
+                    }
+                    if (version >= 6) {
+                        legacy.execSQL("""
+                            INSERT INTO online_hours (
+                                day, hour, trackKey, listenedMs, estimatedBytes, plays, skips,
+                                completions, sessions, completionPercentTotal, recommendedStarts,
+                                recommendedPlays, recommendedSkips, recommendedCompletions, recommendedFavourites
+                            ) VALUES ('2026-12-01', 12, 'jiosaavn:archive', 60000, 960000, 1, 0, 1, 1, 100, 0, 0, 0, 0, 0)
+                        """.trimIndent())
                     }
                     if (version == 1) {
                         legacy.execSQL("""
@@ -66,12 +75,18 @@ class LayaMigrationTest {
                 }
 
                 val migrated = Room.databaseBuilder(context, LayaDatabase::class.java, name)
-                    .addMigrations(DatabaseModule.MIGRATION_1_2, DatabaseModule.MIGRATION_2_3, DatabaseModule.MIGRATION_3_4, DatabaseModule.MIGRATION_4_5, DatabaseModule.MIGRATION_5_6)
+                    .addMigrations(
+                        DatabaseModule.MIGRATION_1_2, DatabaseModule.MIGRATION_2_3,
+                        DatabaseModule.MIGRATION_3_4, DatabaseModule.MIGRATION_4_5,
+                        DatabaseModule.MIGRATION_5_6, DatabaseModule.MIGRATION_6_7
+                    )
                     .build()
                 try {
                     val online = migrated.onlineStateDao().read("library")
-                    if (version == 5) assertTrue(online.orEmpty().contains("60000")) else assertEquals(null, online)
-                    assertTrue(migrated.onlineActivityDao().daily().isEmpty())
+                    if (version >= 5) assertTrue(online.orEmpty().contains("60000")) else assertEquals(null, online)
+                    if (version >= 6) assertEquals(1, migrated.onlineActivityDao().daily().size) else assertTrue(migrated.onlineActivityDao().daily().isEmpty())
+                    assertTrue(migrated.resonanceDao().getAllEventsChronological().isEmpty())
+                    assertEquals("MANUAL", migrated.lyricsDao().getLyrics("track")?.source)
                     val song = migrated.songDao().getSongByKey("track")!!
                     assertTrue(song.isLiked)
                     assertTrue(song.isHidden)
@@ -104,6 +119,9 @@ class LayaMigrationTest {
             val entry = entities.getJSONObject(index)
             val table = entry.getString("tableName")
             if (version < 3 && table == "missing_artwork") continue
+            if (version < 5 && table == "online_state") continue
+            if (version < 6 && table == "online_hours") continue
+            if (table in setOf("resonance_events", "resonance_bandit_state")) continue
             if (version == 1 && table in setOf("queue_items", "queue_state")) continue
 
             db.execSQL(entry.getString("createSql").replace("\${TABLE_NAME}", table))

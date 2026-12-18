@@ -1,4 +1,4 @@
-﻿package com.example.laya.ui.online
+package com.example.laya.ui.online
 
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -11,6 +11,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +26,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -135,6 +144,7 @@ internal fun PlaylistMosaic(artwork: String?, songs: List<Song>, size: Dp) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlaylistMetadataDialog(
     playlist: OnlinePlaylist?,
@@ -142,9 +152,9 @@ internal fun PlaylistMetadataDialog(
     initialName: String = "",
     save: (String, String, String?) -> Unit
 ) {
-    var name by remember(playlist?.id, initialName) { mutableStateOf(playlist?.name ?: initialName) }
-    var description by remember(playlist?.id) { mutableStateOf(playlist?.description.orEmpty()) }
-    var artwork by remember(playlist?.id) { mutableStateOf(playlist?.artwork) }
+    var name by rememberSaveable(playlist?.id, initialName) { mutableStateOf(playlist?.name ?: initialName) }
+    var description by rememberSaveable(playlist?.id) { mutableStateOf(playlist?.description.orEmpty()) }
+    var artwork by rememberSaveable(playlist?.id) { mutableStateOf(playlist?.artwork) }
     var artworkError by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val pickArtwork = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -155,26 +165,30 @@ internal fun PlaylistMetadataDialog(
             if (!artworkError) artwork = uri.toString()
         }
     }
-    AlertDialog(
-        onDismissRequest = dismiss,
-        title = { Text(if (playlist == null) "New playlist" else "Edit playlist") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it.take(100) }, label = { Text("Name") }, singleLine = true)
-                OutlinedTextField(description, { description = it.take(500) }, label = { Text("Description") }, maxLines = 3)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ArtworkImage(artwork, size = 42.dp)
+    ModalBottomSheet(onDismissRequest = dismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.align(Alignment.CenterHorizontally).width(540.dp).fillMaxWidth()
+            .imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (playlist == null) "Create playlist" else "Edit playlist",
+                style = MaterialTheme.typography.headlineSmall)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                PlaylistMosaic(artwork, emptyList(), 88.dp)
+                Column {
                     TextButton(onClick = { pickArtwork.launch(arrayOf("image/*")) }) { Text("Choose artwork") }
-                    if (artwork != null) TextButton(onClick = { artwork = null }) { Text("Remove") }
+                    if (artwork != null) TextButton(onClick = { artwork = null }) { Text("Remove artwork") }
                 }
-                if (artworkError) Text("This image could not be saved. Choose another.")
             }
-        },
-        confirmButton = {
-            TextButton(enabled = name.isNotBlank(), onClick = { save(name, description, artwork) }) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } }
-    )
+            OutlinedTextField(name, { name = it.take(100) }, label = { Text("Playlist name") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(description, { description = it.take(500) }, label = { Text("Description (optional)") },
+                maxLines = 3, modifier = Modifier.fillMaxWidth())
+            if (artworkError) Text("This image could not be saved. Choose another.", color = MaterialTheme.colorScheme.error)
+            Button(enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth(), onClick = { save(name, description, artwork) }) {
+                Text(if (playlist == null) "Create playlist" else "Save changes")
+            }
+        }
+    }
 }
 
 @Composable

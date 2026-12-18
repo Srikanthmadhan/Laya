@@ -15,6 +15,9 @@ interface PlaylistDao {
     @Query("SELECT songKey FROM playlist_songs WHERE playlistId = :playlistId ORDER BY position, songKey")
     suspend fun getPlaylistSongKeys(playlistId: Long): List<String>
 
+    @Query("SELECT * FROM playlist_songs")
+    suspend fun getPlaylistMemberships(): List<PlaylistSongCrossRef>
+
     @Query("SELECT DISTINCT songKey FROM playlist_songs")
     suspend fun getPlaylistTrackKeys(): List<String>
 

@@ -5,42 +5,131 @@ import androidx.media3.common.MediaItem
 import com.example.laya.data.local.db.entity.PlayEventEntity
 
 /** Uses elapsed playing time so seeks and buffering do not inflate listening history. */
-internal class OfflinePlaybackMeter(private val record: (PlayEventEntity, Boolean) -> Unit) {
-    private var entry: MediaItem? = null
+internal class OfflinePlaybackMeter(
+    private val record: (PlayEventEntity, Boolean) -> Unit,
+    private val elapsedClock: () -> Long = SystemClock::elapsedRealtime,
+    private val wallClock: () -> Long = System::currentTimeMillis,
+    private val onResonanceOutcome: ((
+        songKey: String,
+        title: String,
+        artist: String,
+        activeMs: Long,
+        totalMs: Long,
+        completed: Boolean,
+        skipped: Boolean,
+        recommended: Boolean,
+        dedupeToken: String
+    ) -> Unit)? = null
+) {
+    private data class TrackSampleInfo(
+        val mediaId: String,
+        val songKey: String?,
+        val title: String,
+        val artist: String,
+        val durationMs: Long
+    )
+
+    private var entry: TrackSampleInfo? = null
     val activeEntryId get() = entry?.mediaId
     private var startedAt = 0L
     private var lastTick = 0L
     private var listened = 0L
     private var wasPlaying = false
+    private var started = false
+    private var recommended = false
 
-    fun sample(item: MediaItem?, playing: Boolean, completed: Boolean = false, skipped: Boolean = false) {
-        val now = SystemClock.elapsedRealtime()
-        if (wasPlaying && entry != null) listened += (now - lastTick).coerceAtLeast(0)
-        lastTick = now
-        wasPlaying = playing
-        if (item?.mediaId == entry?.mediaId && !completed) return
-        val previous = entry
-        val key = previous?.localConfiguration?.tag as? String
-        if (previous != null && key != null && listened >= 1_000) {
-            val duration = previous.mediaMetadata.extras?.getLong("durationMs") ?: 0L
-            val threshold = if (duration > 0) (duration / 2).coerceIn(5_000, 30_000) else 30_000
-            record(
-                PlayEventEntity(
-                    songKey = key,
-                    songTitle = previous.mediaMetadata.title?.toString().orEmpty(),
-                    artist = previous.mediaMetadata.artist?.toString().orEmpty(),
-                    startTimeMs = startedAt,
-                    listenedMs = listened,
-                    durationMs = duration,
-                    isCompleted = completed && duration > 0 && listened >= duration * 0.8,
-                    isSkipped = skipped && listened < threshold,
-                    isOnline = false
-                ),
-                listened >= threshold
+    fun sample(
+        item: MediaItem?,
+        playing: Boolean,
+        completed: Boolean = false,
+        skipped: Boolean = false,
+        recommended: Boolean = false
+    ) {
+        val info = item?.let {
+            TrackSampleInfo(
+                mediaId = it.mediaId,
+                songKey = it.localConfiguration?.tag as? String,
+                title = it.mediaMetadata.title?.toString().orEmpty(),
+                artist = it.mediaMetadata.artist?.toString().orEmpty(),
+                durationMs = it.mediaMetadata.extras?.getLong("durationMs") ?: 0L
             )
         }
-        entry = item
-        startedAt = System.currentTimeMillis()
-        listened = 0
+        sampleTrack(info, playing, completed, skipped, recommended)
+    }
+
+    internal fun sampleTrack(
+        entryId: String?,
+        songKey: String?,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        playing: Boolean,
+        completed: Boolean = false,
+        skipped: Boolean = false,
+        recommended: Boolean = false
+    ) {
+        val info = entryId?.let { TrackSampleInfo(it, songKey, title, artist, durationMs) }
+        sampleTrack(info, playing, completed, skipped, recommended)
+    }
+
+    private fun sampleTrack(
+        item: TrackSampleInfo?,
+        playing: Boolean,
+        completed: Boolean,
+        skipped: Boolean,
+        recommended: Boolean
+    ) {
+        val now = elapsedClock()
+        val wall = wallClock()
+        if (wasPlaying && started && entry != null) {
+            listened += (now - lastTick).coerceAtLeast(0L)
+        }
+        val itemChanged = item?.mediaId != entry?.mediaId
+        if (itemChanged || completed) {
+            val previous = entry
+            val key = previous?.songKey
+            if (previous != null && key != null && started && listened > 0L) {
+                val duration = previous.durationMs
+                val threshold = if (duration > 0L) (duration / 2L).coerceIn(5_000L, 30_000L) else 30_000L
+                val title = previous.title
+                val artist = previous.artist
+                val qualified = listened >= threshold
+                val isCompleted = completed && duration > 0L && listened >= duration * 0.8
+                val isSkipped = skipped && !qualified
+                if (listened >= 1_000L) {
+                    record(
+                        PlayEventEntity(
+                            songKey = key,
+                            songTitle = title,
+                            artist = artist,
+                            startTimeMs = startedAt,
+                            listenedMs = listened,
+                            durationMs = duration,
+                            isCompleted = isCompleted,
+                            isSkipped = isSkipped,
+                            isOnline = false
+                        ),
+                        qualified
+                    )
+                    onResonanceOutcome?.invoke(
+                        key, title, artist, listened, duration, isCompleted, isSkipped,
+                        this.recommended, "off:${previous.mediaId}:$startedAt"
+                    )
+                }
+            }
+            entry = item
+            this.recommended = recommended
+            started = false
+            startedAt = wall
+            listened = 0L
+        }
+        if (playing && entry != null) {
+            if (!started) {
+                started = true
+                startedAt = wall
+            }
+        }
+        lastTick = now
+        wasPlaying = playing && entry != null
     }
 }

@@ -28,8 +28,14 @@ data class Song(
     val storedKey: String? = null,
     val isAvailable: Boolean = true,
     val recordingId: String? = null,
-    val catalogueLanguage: String? = null
+    val catalogueLanguage: String? = null,
+    val catalogueAlbumId: String? = null,
+    val catalogueArtistId: String? = null,
+    val downloadAllowed: Boolean = true
 ) {
+    /** True strictly for eligible online catalogue tracks whose provider metadata allows downloading. */
+    fun isDownloadPermitted(): Boolean =
+        isOnline && isAvailable && downloadAllowed && stableSongKey.startsWith("jiosaavn:")
     /**
      * Generates a stable unique key across app restarts, rescans, and file moves.
      */

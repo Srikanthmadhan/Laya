@@ -38,6 +38,9 @@ class EqualizerManager @Inject constructor(
     private val _session = MutableStateFlow(0)
     val session = _session.asStateFlow()
 
+    private var nativeEffectsSuppressed = false
+    private var requestedEnabled = false
+
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
@@ -127,7 +130,7 @@ class EqualizerManager @Inject constructor(
             }
 
             applyPreset(_currentPreset.value)
-            applyEnabled(_isEnabled.value)
+            applyEnabled(requestedEnabled)
 
         } catch (e: Throwable) {
             e.printStackTrace()
@@ -143,17 +146,25 @@ class EqualizerManager @Inject constructor(
             runCatching { bassBoost?.setStrength(prefs.bassBoostStrength.coerceIn(0, 1000).toShort()) }
         }
         runCatching { loudnessEnhancer?.setTargetGain(prefs.loudnessGainMb) }
-        applyEnabled(prefs.eqEnabled)
+        requestedEnabled = prefs.eqEnabled
+        applyEnabled(requestedEnabled)
     }
 
     fun setEnabled(enabled: Boolean) {
+        requestedEnabled = enabled
         applyEnabled(enabled)
-        scope.launch { preferenceManager.setEqEnabled(_isEnabled.value) }
+        scope.launch { preferenceManager.setEqEnabled(enabled) }
     }
 
-    private fun applyEnabled(enabled: Boolean) {
+    fun suppressNativeEffects(suppress: Boolean) {
+        nativeEffectsSuppressed = suppress
+        applyEnabled(requestedEnabled)
+    }
+
+    private fun applyEnabled(requested: Boolean) {
+        val enabled = requested && !nativeEffectsSuppressed
         val eq = equalizer
-        val applied = if (eq == null) enabled else runCatching {
+        val applied = if (eq == null) false else runCatching {
             eq.enabled = enabled
             eq.enabled
         }.getOrDefault(false)

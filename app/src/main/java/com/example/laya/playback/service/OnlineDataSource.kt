@@ -20,12 +20,17 @@ import com.example.laya.data.remote.connectionIssue
 import com.example.laya.data.remote.isRetryableHttpStatus
 import com.example.laya.data.remote.validStreamRange
 import com.example.laya.data.remote.validMediaType
+import com.example.laya.playback.download.LayaDownloadManager
 import com.example.laya.playback.player.LayaDiagnostics
 import com.example.laya.playback.player.LayaDiagnostics.Event
 import java.io.IOException
 
 @OptIn(UnstableApi::class)
-internal class OnlineDataSource(context: Context, repository: LayaMusicRepository) : DataSource {
+internal class OnlineDataSource(
+    context: Context,
+    repository: LayaMusicRepository,
+    private val downloadManager: LayaDownloadManager? = null
+) : DataSource {
     private val local = DefaultDataSource.Factory(context).createDataSource()
     private val audio = DefaultHttpDataSource.Factory()
         .setConnectTimeoutMs(20_000).setReadTimeoutMs(60_000)
@@ -50,9 +55,17 @@ internal class OnlineDataSource(context: Context, repository: LayaMusicRepositor
             active = local
             return local.open(dataSpec)
         }
+        val id = dataSpec.uri.lastPathSegment ?: throw StreamUnavailable(false)
+        val localDownloaded = downloadManager?.localAudioFileForKey("${LayaOnlineTrack.KEY_PREFIX}$id")
+        if (localDownloaded != null && localDownloaded.exists() && localDownloaded.length() > 0L) {
+            active = local
+            stableUri = dataSpec.uri
+            openedTrackId = id
+            openedBitrate = 0
+            return local.open(dataSpec.withUri(Uri.fromFile(localDownloaded)))
+        }
         active = audio
         stableUri = dataSpec.uri
-        val id = dataSpec.uri.lastPathSegment ?: throw StreamUnavailable(false)
         val pinnedBitrate = openedBitrate.takeIf { openedTrackId == id && dataSpec.position > 0 }
         var refreshed = false
         while (true) {

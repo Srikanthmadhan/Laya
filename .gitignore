@@ -23,3 +23,8 @@ __pycache__/
 .venv/
 *.apk
 *.aab
+*.sha256
+hs_err_*.log
+replay_*.log
+/.kotlin/
+/.idea/deviceManager.xml

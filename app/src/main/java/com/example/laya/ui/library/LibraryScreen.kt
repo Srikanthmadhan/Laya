@@ -35,6 +35,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,16 +68,23 @@ import com.example.laya.domain.model.Song
 import com.example.laya.ui.common.ArtworkImage
 import com.example.laya.ui.common.EmptyStateView
 import com.example.laya.ui.common.TrackRow
+import com.example.laya.ui.common.onlineDownloadsContent
+import com.example.laya.ui.theme.HarmonyAccentScope
 import com.example.laya.ui.theme.LocalAccentColor
+import com.example.laya.ui.online.CollectionKind
+import com.example.laya.ui.online.knownCollections
 
 @Composable
-fun LibraryScreen(
+internal fun LibraryScreen(
     onSongClick: (Song) -> Unit,
     onAlbumClick: (String) -> Unit,
     onArtistClick: (String) -> Unit,
     onGenreClick: (String) -> Unit,
     onFolderClick: (String) -> Unit,
     onPlaylistClick: (Long) -> Unit,
+    onOnlinePlaylistClick: (String) -> Unit,
+    onOnlineCollectionClick: (CollectionKind, String) -> Unit,
+    onManageOnline: () -> Unit,
     onNavigateDuplicates: () -> Unit,
     onTrackMoreClick: (Song) -> Unit,
     viewModel: LibraryViewModel = hiltViewModel(),
@@ -95,6 +105,63 @@ fun LibraryScreen(
     val folders by viewModel.folders.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
     val downloads by viewModel.downloadedSongs.collectAsState()
+    val downloadRecords by viewModel.onlineDownloads.collectAsState()
+    val wifiOnlyDownloads by viewModel.wifiOnlyDownloads.collectAsState()
+    var selectingDownloads by remember { mutableStateOf(false) }
+    var selectedDownloadKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val source by viewModel.source.collectAsState()
+    HarmonyAccentScope(online = source == LibrarySource.ONLINE) {
+    val online by viewModel.onlineLibrary.collectAsState()
+    val onlineSongs = remember(online) { online.songs(online.tracks.keys.toList()) }
+    val onlineAlbums = remember(online) { knownCollections(online, emptyList(), CollectionKind.ALBUM) }
+    val onlineArtists = remember(online) { knownCollections(online, emptyList(), CollectionKind.ARTIST) }
+    val showLocal = source != LibrarySource.ONLINE
+    val showOnline = source != LibrarySource.OFFLINE
+    val supportedSorts = when (selectedTab) {
+        LibraryTab.SONGS, LibraryTab.FAVOURITES, LibraryTab.DOWNLOADS -> LibrarySort.entries
+        LibraryTab.ALBUMS -> listOf(LibrarySort.TITLE, LibrarySort.ARTIST)
+        LibraryTab.PLAYLISTS -> listOf(LibrarySort.TITLE, LibrarySort.DATE_ADDED)
+        LibraryTab.ARTISTS, LibraryTab.GENRES, LibraryTab.FOLDERS -> listOf(LibrarySort.TITLE)
+    }
+    val displayedSort = sortOrder.takeIf { it in supportedSorts } ?: LibrarySort.TITLE
+    val localAlbumsSorted = remember(albums, displayedSort) {
+        albums.sortedBy {
+            (if (displayedSort == LibrarySort.ARTIST) it.artist else it.title).lowercase()
+        }
+    }
+    val onlineAlbumsSorted = remember(onlineAlbums, displayedSort) {
+        onlineAlbums.sortedBy {
+            (if (displayedSort == LibrarySort.ARTIST) it.subtitle else it.title).lowercase()
+        }
+    }
+    val localPlaylistsSorted = remember(playlists, displayedSort) {
+        if (displayedSort == LibrarySort.DATE_ADDED) playlists.sortedByDescending { it.createdAt }
+        else playlists.sortedBy { it.name.lowercase() }
+    }
+    val onlinePlaylistsSorted = remember(online.playlists, displayedSort) {
+        if (displayedSort == LibrarySort.DATE_ADDED) online.playlists.sortedByDescending { it.addedAt }
+        else online.playlists.sortedBy { it.name.lowercase() }
+    }
+    val onlineArtistsSorted = remember(onlineArtists) {
+        onlineArtists.sortedBy { it.title.lowercase() }
+    }
+    val downloadKeys = remember(downloads) { downloads.mapTo(hashSetOf(), Song::stableSongKey) }
+    val combinedSongs = remember(songs, onlineSongs, source, sortOrder, downloadKeys, online.listening) {
+        val visible = songs.filter { song ->
+            val downloaded = song.stableSongKey in downloadKeys
+            (downloaded && showOnline) || (!downloaded && showLocal)
+        } + if (showOnline) onlineSongs else emptyList()
+        when (sortOrder) {
+            LibrarySort.TITLE -> visible.sortedBy { it.title.lowercase() }
+            LibrarySort.ARTIST -> visible.sortedBy { it.artist.lowercase() }
+            LibrarySort.DATE_ADDED -> visible.sortedByDescending(Song::dateAdded)
+            LibrarySort.PLAY_COUNT -> {
+                val plays = online.listening.groupBy { it.key }.mapValues { (_, entries) -> entries.sumOf { it.plays } }
+                visible.sortedByDescending { if (it.isOnline) plays[it.stableSongKey] ?: 0 else it.playCount }
+            }
+            LibrarySort.DURATION -> visible.sortedByDescending(Song::durationMs)
+        }
+    }
 
     val accent = LocalAccentColor.current
     val view = LocalView.current
@@ -122,10 +189,10 @@ fun LibraryScreen(
             )
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { viewModel.rescanLibrary() }) {
+                if (showLocal) IconButton(onClick = { viewModel.rescanLibrary() }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Rescan Library")
                 }
-                IconButton(onClick = { showSortDialog = true }) {
+                if (supportedSorts.size > 1) IconButton(onClick = { showSortDialog = true }) {
                     Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort")
                 }
                 IconButton(onClick = { viewModel.toggleGridView() }) {
@@ -137,8 +204,34 @@ fun LibraryScreen(
             }
         }
 
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(LibrarySource.entries, key = { it.name }) { option ->
+                FilterChip(selected = source == option, onClick = {
+                    viewModel.source.value = option
+                    if ((option == LibrarySource.ONLINE && selectedTab in setOf(LibraryTab.FOLDERS, LibraryTab.GENRES)) ||
+                        (option == LibrarySource.OFFLINE && selectedTab == LibraryTab.DOWNLOADS)) {
+                        viewModel.selectedTab.value = LibraryTab.SONGS
+                    }
+                }, modifier = Modifier.testTag("library-source-${option.name}"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = accent,
+                        selectedLabelColor = MaterialTheme.colorScheme.background
+                    ),
+                    shape = RoundedCornerShape(20.dp),
+                    label = { Text(option.name.lowercase().replaceFirstChar(Char::uppercase)) })
+            }
+        }
+        if (showOnline) {
+            TextButton(onClick = onManageOnline, modifier = Modifier.padding(horizontal = 12.dp)) {
+                Text("Manage online playlists and imports")
+            }
+        }
+
         // Scanning progress bar
-        if (isScanning) {
+        if (isScanning && showLocal) {
             val (count, total) = scanProgress
             val progress = if (total > 0) count.toFloat() / total.toFloat() else 0f
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
@@ -155,7 +248,7 @@ fun LibraryScreen(
             }
         }
 
-        scanIssue?.let { message ->
+        scanIssue?.takeIf { showLocal }?.let { message ->
             Text(
                 text = message,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
@@ -165,7 +258,7 @@ fun LibraryScreen(
         }
 
         // Duplicates banner if any exist
-        if (duplicates.isNotEmpty()) {
+        if (showLocal && duplicates.isNotEmpty()) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -199,7 +292,13 @@ fun LibraryScreen(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(LibraryTab.entries) { tab ->
+            items(
+                items = LibraryTab.entries.filter {
+                    (showLocal || it !in setOf(LibraryTab.FOLDERS, LibraryTab.GENRES)) &&
+                        (showOnline || it != LibraryTab.DOWNLOADS)
+                },
+                key = { it.name }
+            ) { tab ->
                 val selected = selectedTab == tab
                 FilterChip(
                     selected = selected,
@@ -220,8 +319,9 @@ fun LibraryScreen(
         // Tab Content
         Box(modifier = Modifier.weight(1f)) {
             when (selectedTab) {
-                LibraryTab.SONGS -> {
-                    if (songs.isEmpty() && !isScanning) {
+                LibraryTab.SONGS, LibraryTab.FAVOURITES -> {
+                    val items = if (selectedTab == LibraryTab.FAVOURITES) combinedSongs.filter(Song::isLiked) else combinedSongs
+                    if (items.isEmpty() && !isScanning && selectedTab == LibraryTab.SONGS && showLocal) {
                         EmptyStateView(
                             title = "No Songs Found",
                             subtitle = "Tap scan to search audio files on your device",
@@ -230,14 +330,18 @@ fun LibraryScreen(
                         )
                     } else {
                         LazyColumn(contentPadding = PaddingValues(bottom = 120.dp)) {
-                            items(songs) { song ->
-                                TrackRow(
-                                    song = song,
-                                    isCurrentSong = false,
-                                    isPlaying = false,
-                                    onClick = { onSongClick(song) },
-                                    onMoreClick = { onTrackMoreClick(song) }
-                                )
+                            if (items.isEmpty()) item {
+                                Text(if (selectedTab == LibraryTab.FAVOURITES) "No favourites yet" else "No saved online songs",
+                                    Modifier.padding(20.dp))
+                            }
+                            items(items, key = { "${it.isOnline}:${it.stableSongKey}" }) { song ->
+                                if (song.isOnline) {
+                                    OnlineLibraryTrack(song, onSongClick, viewModel)
+                                } else {
+                                    TrackRow(song, isCurrentSong = false, isPlaying = false,
+                                        onClick = { onSongClick(song) }, onMoreClick = { onTrackMoreClick(song) },
+                                        detail = if (song.stableSongKey in downloadKeys) "Online download" else "Offline")
+                                }
                             }
                         }
                     }
@@ -246,12 +350,12 @@ fun LibraryScreen(
                 LibraryTab.ALBUMS -> {
                     if (isGridView) {
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
+                            columns = GridCells.Adaptive(minSize = 150.dp),
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(albums) { album ->
+                            items(localAlbumsSorted.takeIf { showLocal }.orEmpty(), key = { "local-album:${it.key}" }) { album ->
                                 Column(modifier = Modifier.clickable { onAlbumClick(album.key) }) {
                                     ArtworkImage(artworkUri = album.artworkUri, size = 160.dp, shape = RoundedCornerShape(12.dp))
                                     Spacer(modifier = Modifier.height(6.dp))
@@ -259,10 +363,17 @@ fun LibraryScreen(
                                     Text("${album.artist} • ${album.songCount} songs", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
+                            items(onlineAlbumsSorted.takeIf { showOnline }.orEmpty(), key = { "online-album:${it.key}" }) { album ->
+                                Column(Modifier.clickable { onOnlineCollectionClick(CollectionKind.ALBUM, album.key) }) {
+                                    ArtworkImage(artworkUri = album.artwork, size = 150.dp, shape = RoundedCornerShape(12.dp))
+                                    Text(album.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Online album", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                         }
                     } else {
                         LazyColumn(contentPadding = PaddingValues(bottom = 120.dp)) {
-                            items(albums) { album ->
+                            items(localAlbumsSorted.takeIf { showLocal }.orEmpty(), key = { "local-album:${it.key}" }) { album ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth().clickable { onAlbumClick(album.key) }.padding(horizontal = 16.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -275,13 +386,18 @@ fun LibraryScreen(
                                     }
                                 }
                             }
+                            items(onlineAlbumsSorted.takeIf { showOnline }.orEmpty(), key = { "online-album:${it.key}" }) { album ->
+                                OnlineLibraryEntry(album.title, "Online album", album.artwork) {
+                                    onOnlineCollectionClick(CollectionKind.ALBUM, album.key)
+                                }
+                            }
                         }
                     }
                 }
 
                 LibraryTab.ARTISTS -> {
                     LazyColumn(contentPadding = PaddingValues(bottom = 120.dp)) {
-                        items(artists) { artist ->
+                        items(artists.takeIf { showLocal }.orEmpty(), key = { "local-artist:${it.key}" }) { artist ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().clickable { onArtistClick(artist.key) }.padding(horizontal = 16.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -294,12 +410,17 @@ fun LibraryScreen(
                                 }
                             }
                         }
+                        items(onlineArtistsSorted.takeIf { showOnline }.orEmpty(), key = { "online-artist:${it.key}" }) { artist ->
+                            OnlineLibraryEntry(artist.title, "Online artist", artist.artwork) {
+                                onOnlineCollectionClick(CollectionKind.ARTIST, artist.key)
+                            }
+                        }
                     }
                 }
 
                 LibraryTab.PLAYLISTS -> {
                     LazyColumn(contentPadding = PaddingValues(bottom = 120.dp)) {
-                        items(playlists) { pl ->
+                        items(localPlaylistsSorted.takeIf { showLocal }.orEmpty(), key = { "local-playlist:${it.id}" }) { pl ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().clickable { onPlaylistClick(pl.id) }.padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -312,12 +433,17 @@ fun LibraryScreen(
                                 }
                             }
                         }
+                        items(onlinePlaylistsSorted.takeIf { showOnline }.orEmpty(), key = { "online-playlist:${it.id}" }) { playlist ->
+                            OnlineLibraryEntry(playlist.name, "Online playlist", playlist.artwork) {
+                                onOnlinePlaylistClick(playlist.id)
+                            }
+                        }
                     }
                 }
 
                 LibraryTab.GENRES -> {
                     LazyColumn(contentPadding = PaddingValues(bottom = 120.dp)) {
-                        items(genres) { genre ->
+                        items(genres, key = { it }) { genre ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().clickable { onGenreClick(genre) }.padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -332,7 +458,7 @@ fun LibraryScreen(
 
                 LibraryTab.FOLDERS -> {
                     LazyColumn(contentPadding = PaddingValues(bottom = 120.dp)) {
-                        items(folders) { folder ->
+                        items(folders, key = { it }) { folder ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().clickable { onFolderClick(folder) }.padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -349,24 +475,43 @@ fun LibraryScreen(
                 }
 
                 LibraryTab.DOWNLOADS -> {
-                    if (downloads.isEmpty()) {
-                        EmptyStateView(
-                            title = "No Offline Downloads",
-                            subtitle = "Download songs from the Online tab to listen completely offline.",
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        LazyColumn(contentPadding = PaddingValues(bottom = 120.dp)) {
-                            items(downloads) { song ->
+                    LazyColumn(contentPadding = PaddingValues(bottom = 120.dp)) {
+                        onlineDownloadsContent(
+                            records = downloadRecords,
+                            wifiOnly = wifiOnlyDownloads,
+                            onToggleWifiOnly = viewModel::setWifiOnlyDownloads,
+                            selectingForDelete = selectingDownloads,
+                            selectedKeys = selectedDownloadKeys,
+                            onToggleSelectMode = {
+                                selectingDownloads = !selectingDownloads
+                                if (!selectingDownloads) selectedDownloadKeys = emptySet()
+                            },
+                            onToggleSelectKey = { key ->
+                                selectedDownloadKeys = if (key in selectedDownloadKeys) {
+                                    selectedDownloadKeys - key
+                                } else selectedDownloadKeys + key
+                            },
+                            onDeleteSelected = { keys ->
+                                viewModel.deleteDownloads(keys)
+                                selectedDownloadKeys = emptySet()
+                                selectingDownloads = false
+                            },
+                            onCancelDownload = viewModel::cancelDownload,
+                            onRetryDownload = viewModel::retryDownload,
+                            onDeleteDownload = viewModel::deleteDownload,
+                            onPlaySong = onSongClick,
+                            onPlayAll = { list -> list.firstOrNull()?.let(onSongClick) },
+                            songMenu = { song, onPlay ->
                                 TrackRow(
                                     song = song,
                                     isCurrentSong = false,
                                     isPlaying = false,
-                                    onClick = { onSongClick(song) },
-                                    onMoreClick = { onTrackMoreClick(song) }
+                                    onClick = onPlay,
+                                    onMoreClick = { onTrackMoreClick(song) },
+                                    detail = "Online download"
                                 )
                             }
-                        }
+                        )
                     }
                 }
             }
@@ -381,7 +526,7 @@ fun LibraryScreen(
             title = { Text("Sort Library", fontWeight = FontWeight.Bold) },
             text = {
                 Column {
-                    LibrarySort.entries.forEach { sort ->
+                    supportedSorts.forEach { sort ->
                         Row(
                             modifier = Modifier.fillMaxWidth().clickable {
                                 viewModel.sortOrder.value = sort
@@ -390,7 +535,7 @@ fun LibraryScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
-                                selected = sortOrder == sort,
+                                selected = displayedSort == sort,
                                 onClick = {
                                     viewModel.sortOrder.value = sort
                                     showSortDialog = false
@@ -407,5 +552,33 @@ fun LibraryScreen(
                 TextButton(onClick = { showSortDialog = false }) { Text("Cancel") }
             }
         )
+    }
+    }
+}
+
+@Composable
+private fun OnlineLibraryEntry(title: String, label: String, artwork: String?, open: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        ArtworkImage(artworkUri = artwork, size = 52.dp)
+        Column(Modifier.padding(start = 14.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun OnlineLibraryTrack(song: Song, play: (Song) -> Unit, viewModel: LibraryViewModel) {
+    var menu by remember(song.stableSongKey) { mutableStateOf(false) }
+    Box {
+        TrackRow(song, isCurrentSong = false, isPlaying = false, onClick = { play(song) },
+            onMoreClick = { menu = true }, detail = "Online")
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("Play next") }, onClick = { viewModel.playNext(song); menu = false })
+            DropdownMenuItem(text = { Text("Add to queue") }, onClick = { viewModel.addToQueue(song); menu = false })
+            DropdownMenuItem(text = { Text(if (song.isLiked) "Remove favourite" else "Add to favourites") },
+                onClick = { viewModel.toggleOnlineFavourite(song); menu = false })
+        }
     }
 }

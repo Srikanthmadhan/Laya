@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.Alignment
@@ -81,6 +82,38 @@ internal class PlaylistMigrationViewModel @Inject constructor(internal val impor
             ImportPreview(name, playlists)
         }
     }
+
+    fun importFromLinkOrText(input: String) = action {
+        val trimmed = input.trim()
+        require(trimmed.isNotBlank()) { "Paste a Spotify playlist link or track list first." }
+        state.value = withContext(Dispatchers.IO) {
+            val playlistId = PlaylistFiles.extractSpotifyPlaylistId(trimmed)
+            if (playlistId != null) {
+                val client = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                    .followSslRedirects(true)
+                    .build()
+                val req = okhttp3.Request.Builder()
+                    .url("https://open.spotify.com/embed/playlist/$playlistId")
+                    .header("User-Agent", "Mozilla/5.0")
+                    .build()
+                val body = client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) {
+                        error("Could not fetch Spotify playlist ($playlistId). Export a CSV via Exportify instead.")
+                    }
+                    res.body?.string().orEmpty()
+                }
+                ImportPreview("spotify:$playlistId", PlaylistFiles.parseSpotifyEmbedHtml(body))
+            } else {
+                val name = if (trimmed.startsWith("{") || trimmed.startsWith("[")) "pasted.json"
+                else if (trimmed.lineSequence().firstOrNull()?.contains(",") == true &&
+                    trimmed.contains("track", ignoreCase = true)
+                ) "pasted.csv" else "pasted.txt"
+                ImportPreview(name, PlaylistFiles.read(name, trimmed.byteInputStream()))
+            }
+        }
+    }
 }
 
 internal data class ImportPreview(val source: String, val playlists: List<ImportPlaylist>)
@@ -110,7 +143,8 @@ internal fun PlaylistImportPanel(
     onOpen: (String) -> Unit,
     onPlay: (List<Song>, String) -> Unit,
     playlistArtwork: Map<String, List<Song>>,
-    model: PlaylistMigrationViewModel
+    model: PlaylistMigrationViewModel,
+    reviewJobId: String? = null
 ) {
     val context = LocalContext.current
     val history by model.history.collectAsStateWithLifecycle()
@@ -119,12 +153,12 @@ internal fun PlaylistImportPanel(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.read(context, uri)
     }
-    var activeId by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeId by rememberSaveable(reviewJobId) { mutableStateOf(reviewJobId) }
     val active = history.firstOrNull { it.id == activeId }
     val matchedArtwork by produceState(emptyList(), active?.id, active?.matched) {
         value = active?.let { model.imports.matchedArtwork(it) }.orEmpty()
     }
-    var reviewing by remember { mutableStateOf(false) }
+    var reviewing by rememberSaveable(reviewJobId) { mutableStateOf(reviewJobId != null) }
     var confirmUndo by remember { mutableStateOf(false) }
     var confirmCancel by remember { mutableStateOf(false) }
     var preparing by remember { mutableStateOf(false) }
@@ -183,16 +217,29 @@ internal fun PlaylistImportPanel(
                         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         Box(contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(progress = { displayed }, modifier = Modifier.size(76.dp))
-                            Text(percent(displayed.toDouble()), style = MaterialTheme.typography.titleLarge)
+                            Text(if (completed) coveragePercent(active.matched, active.total) else percent(percentage.toDouble()),
+                                style = MaterialTheme.typography.titleMedium)
                         }
                         Column {
                             Text(if (completed) "Matched recordings" else "${active.processed} of ${active.total} processed",
                                 style = MaterialTheme.typography.titleMedium)
-                            Text("${active.matched} matched · ${active.unavailable + active.review} unmatched")
+                            Text("${active.matched} matched · ${active.review} ambiguous · ${active.unavailable} unmatched")
                             if (completed) Text("${time(active.matchedDuration)} matched duration")
                         }
                     }
-                    active.currentTrack?.let { Text("Matching $it") }
+                    active.currentTrack?.let { title ->
+                        val cover = playlistArtwork[active.playlistId].orEmpty().firstOrNull { it.title == title }
+                        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                            Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                PlaylistMosaic(cover?.artworkUri, emptyList(), 44.dp)
+                                Column {
+                                    Text("Matching", style = MaterialTheme.typography.labelSmall)
+                                    Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
                     if (active.phase == ImportPhase.RUNNING && active.processed >= 8 && active.matchingMs >= 5_000) {
                         val estimate = active.matchingMs / active.processed * (active.total - active.processed)
                         Text("Estimated remaining at current rate · ${time(estimate)}")
@@ -218,13 +265,13 @@ internal fun PlaylistImportPanel(
                                 model.action { model.imports.save(active.id) }
                             }) { Text("Save playlist") }
                             if (active.phase == ImportPhase.SAVED) {
-                                Button(onClick = { onOpen(active.playlistId) }) { Text("Open playlist") }
+                                FilledTonalButton(onClick = { onOpen(active.playlistId) }) { Text("Open playlist") }
                                 TextButton(onClick = { confirmUndo = true }) { Text("Undo import") }
                             }
                             if (active.matched > 0) Button(onClick = {
                                 model.action {
                                     val songs = withContext(Dispatchers.Default) {
-                                        model.imports.entries(active).mapNotNull { it.result?.selected?.toSong() }
+                                        model.imports.entries(active).mapNotNull { it.result?.selected?.toSong() }.filter(Song::isAvailable)
                                     }
                                     onPlay(songs, active.name)
                                     onClose()
@@ -306,6 +353,8 @@ internal fun PlaylistImportPanel(
             }
         } else {
             var helpOpen by rememberSaveable { mutableStateOf(false) }
+            var linkDialogOpen by rememberSaveable { mutableStateOf(false) }
+            var linkInput by rememberSaveable { mutableStateOf("") }
             Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Default.LibraryMusic, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Bring your music", style = MaterialTheme.typography.headlineSmall)
@@ -313,8 +362,38 @@ internal fun PlaylistImportPanel(
             PlaylistAction(Icons.Default.AudioFile, "Choose playlist file", "CSV · JSON · ZIP · TXT") {
                 picker.launch(arrayOf("*/*"))
             }
+            PlaylistAction(Icons.Default.Link, "Paste Spotify link or songs", "Spotify playlist URL or Artist - Title lines") {
+                linkDialogOpen = true
+            }
             PlaylistAction(Icons.AutoMirrored.Filled.OpenInNew, "Export from Spotify", "Open Exportify") {
                 model.action { context.startActivity(Intent(Intent.ACTION_VIEW, "https://exportify.app/".toUri())) }
+            }
+            if (linkDialogOpen) {
+                AlertDialog(
+                    onDismissRequest = { linkDialogOpen = false },
+                    title = { Text("Import from link or text") },
+                    text = {
+                        OutlinedTextField(
+                            value = linkInput,
+                            onValueChange = { linkInput = it },
+                            label = { Text("Spotify playlist URL or song lines") },
+                            placeholder = { Text("https://open.spotify.com/playlist/...") },
+                            minLines = 3,
+                            maxLines = 6,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    },
+                    confirmButton = {
+                        Button(enabled = linkInput.isNotBlank(), onClick = {
+                            val raw = linkInput
+                            linkDialogOpen = false
+                            model.importFromLinkOrText(raw)
+                        }) { Text("Load tracks") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { linkDialogOpen = false }) { Text("Cancel") }
+                    }
+                )
             }
             TextButton(onClick = { helpOpen = !helpOpen }) { Text(if (helpOpen) "Hide import help" else "Import help") }
             if (helpOpen) Text("Export a CSV from Exportify, then choose the file here. For TXT, use one song per line, optionally written as Artist - Title.")
@@ -371,8 +450,10 @@ private fun ReviewImport(job: ImportJob, model: PlaylistMigrationViewModel, back
             items(entries.size) { index ->
                 val entry = entries[index]
                 if (entry.result?.status in setOf(MatchStatus.REVIEW, MatchStatus.UNAVAILABLE)) {
+                    val tag = if (entry.result?.status == MatchStatus.REVIEW) "Ambiguous" else "Unmatched"
+                    val topScore = entry.result?.candidates?.firstOrNull()?.score
                     TextButton(onClick = { selectedIndex = index }) {
-                        Text("${index + 1}. ${entry.source.title} · ${entry.source.artists.joinToString()}")
+                        Text("${index + 1}. [$tag${topScore?.let { " · $it%" } ?: ""}] ${entry.source.title} · ${entry.source.artists.joinToString()}")
                     }
                 }
             }
@@ -397,7 +478,12 @@ private fun ReviewImport(job: ImportJob, model: PlaylistMigrationViewModel, back
                 TextButton(onClick = { choose(track) }) {
                     Column {
                         Text("${track.title} · ${track.artist}")
-                        Text("Match score ${candidate.score}/100" +
+                        val confidenceLabel = when {
+                            candidate.score >= 85 -> "High confidence"
+                            candidate.score >= 60 -> "Medium confidence"
+                            else -> "Low confidence"
+                        }
+                        Text("$confidenceLabel (${candidate.score}%)" +
                             (candidate.durationDifferenceMs?.let { " · ${it / 1000.0} seconds difference" } ?: ""))
                         if (candidate.reasons.isNotEmpty()) Text(candidate.reasons.joinToString(" · "))
                     }

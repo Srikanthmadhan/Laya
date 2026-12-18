@@ -40,6 +40,8 @@ class OfflineMediaStorePlaybackTest {
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
         ))
+        var deleted = false
+        var failure: Throwable? = null
         try {
             checkNotNull(resolver.openOutputStream(uri)).use { it.write(testWave()) }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -70,13 +72,23 @@ class OfflineMediaStorePlaybackTest {
                 } finally {
                     withContext(Dispatchers.Main) { player.pausePlayback() }
                 }
-                resolver.delete(uri, null, null)
+                check(resolver.delete(uri, null, null) == 1) { "The published audio fixture was not deleted" }
+                deleted = true
                 withTimeout(20_000) {
                     repository.getAllSongs().first { songs -> songs.none { it.contentUri == uri.toString() } }
                 }
             }
+        } catch (error: Throwable) {
+            failure = error
+            throw error
         } finally {
-            resolver.delete(uri, null, null)
+            if (!deleted) {
+                try {
+                    resolver.delete(uri, null, null)
+                } catch (cleanup: SecurityException) {
+                    failure?.addSuppressed(cleanup) ?: throw cleanup
+                }
+            }
         }
     }
 

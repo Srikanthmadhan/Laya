@@ -13,7 +13,7 @@ object LyricsParser {
     private val TIME_TAG_PATTERN = Pattern.compile("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
     private val WORD_TAG_PATTERN = Pattern.compile("<(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?>([^<]+)")
     private val OFFSET_PATTERN = Pattern.compile("\\[offset:\\s*([+-]?\\d+)\\]", Pattern.CASE_INSENSITIVE)
-    private val METADATA_TAG_PATTERN = Pattern.compile("\\[(ti|ar|al|by|length|re|ve):.*?\\]", Pattern.CASE_INSENSITIVE)
+    private val METADATA_TAG_PATTERN = Pattern.compile("\\[(ti|ar|al|by|au|id|tool|la|length|re|ve):.*?\\]", Pattern.CASE_INSENSITIVE)
 
     /**
      * Reads text from input stream detecting UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, or falling back to ISO-8859-1.

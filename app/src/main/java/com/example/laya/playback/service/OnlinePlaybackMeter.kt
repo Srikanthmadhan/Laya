@@ -32,7 +32,17 @@ internal class OnlinePlaybackMeter(
     private val library: OnlineLibraryRepository,
     private val elapsedClock: () -> Long = SystemClock::elapsedRealtime,
     private val wallClock: () -> Long = System::currentTimeMillis,
-    private val zone: () -> ZoneId = ZoneId::systemDefault
+    private val zone: () -> ZoneId = ZoneId::systemDefault,
+    private val onResonanceOutcome: ((
+        song: Song,
+        activeMs: Long,
+        totalMs: Long,
+        completed: Boolean,
+        skipped: Boolean,
+        failed: Boolean,
+        recommended: Boolean,
+        dedupeToken: String
+    ) -> Unit)? = null
 ) {
     private var entryId: String? = null
     val activeEntryId get() = entryId
@@ -45,6 +55,7 @@ internal class OnlinePlaybackMeter(
     private var bitrate: Int? = null
     private var counted = false
     private var started = false
+    private var sessionStartWallMs = 0L
     private var recommendationBucket: OnlineHour? = null
     private var failed = false
     private val pending = linkedMapOf<Pair<String, Int>, OnlineHour>()
@@ -61,7 +72,7 @@ internal class OnlinePlaybackMeter(
         val wall = wallClock()
         val zoneId = zone()
         val current = song
-        if (wasPlaying && current != null) {
+        if (wasPlaying && started && current != null) {
             val elapsed = (now - lastTick).coerceAtLeast(0L)
             totalMs += elapsed
             unflushedMs += elapsed
@@ -74,17 +85,23 @@ internal class OnlinePlaybackMeter(
             recommendationBucket?.let { merge(it.copy(recommendedPlays = 1)) }
         }
         if (entryId != id || completed) {
-            if (current != null && started && totalMs > 0 && !failed) {
+            if (current != null && started && (totalMs > 0 || failed)) {
                 val percentage = current.durationMs.takeIf { it > 0L }
                     ?.let { (100.0 * totalMs / it).toInt().coerceIn(0, 100) }
                 val finished = completed && (percentage?.let { it >= 80 } ?: counted)
                 val jumpedEarly = skipped && totalMs < threshold
-                addEvent(current, wall, zoneId) {
-                    it.copy(skips = if (jumpedEarly) 1 else 0, completions = if (finished) 1 else 0, sessions = 1,
-                        completionPercentTotal = percentage?.toLong() ?: 0,
-                        recommendedSkips = if (this.recommended && jumpedEarly) 1 else 0,
-                        recommendedCompletions = if (this.recommended && finished) 1 else 0)
+                if (totalMs > 0 && !failed) {
+                    addEvent(current, wall, zoneId) {
+                        it.copy(skips = if (jumpedEarly) 1 else 0, completions = if (finished) 1 else 0, sessions = 1,
+                            completionPercentTotal = percentage?.toLong() ?: 0,
+                            recommendedSkips = if (this.recommended && jumpedEarly) 1 else 0,
+                            recommendedCompletions = if (this.recommended && finished) 1 else 0)
+                    }
                 }
+                onResonanceOutcome?.invoke(
+                    current, totalMs, current.durationMs, finished, jumpedEarly, failed,
+                    this.recommended, "on:${entryId}:$sessionStartWallMs"
+                )
             }
             flush()
             entryId = id
@@ -92,6 +109,7 @@ internal class OnlinePlaybackMeter(
             this.recommended = recommended
             counted = false
             started = false
+            sessionStartWallMs = wall
             recommendationBucket = null
             failed = false
             totalMs = 0L
@@ -102,6 +120,7 @@ internal class OnlinePlaybackMeter(
             failed = false
             if (!started) {
                 started = true
+                sessionStartWallMs = wall
                 if (this.recommended) addEvent(activeTrack, wall, zoneId) {
                     recommendationBucket = it
                     it.copy(recommendedStarts = 1)

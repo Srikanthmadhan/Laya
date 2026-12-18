@@ -11,6 +11,7 @@ import com.example.laya.data.local.db.dao.LyricsDao
 import com.example.laya.data.local.db.dao.MissingArtworkDao
 import com.example.laya.data.local.db.dao.PlaylistDao
 import com.example.laya.data.local.db.dao.QueueDao
+import com.example.laya.data.local.db.dao.ResonanceDao
 import com.example.laya.data.local.db.dao.SongDao
 import dagger.Module
 import dagger.Provides
@@ -135,6 +136,54 @@ object DatabaseModule {
         }
     }
 
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("""
+                CREATE TABLE IF NOT EXISTS resonance_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    songKey TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    transport TEXT NOT NULL,
+                    sessionId TEXT NOT NULL,
+                    timestampMs INTEGER NOT NULL,
+                    activePlaybackMs INTEGER NOT NULL,
+                    totalDurationMs INTEGER NOT NULL,
+                    completionRatio REAL NOT NULL,
+                    outcome TEXT NOT NULL,
+                    impression INTEGER NOT NULL,
+                    recommendedOrigin TEXT NOT NULL,
+                    favourite INTEGER NOT NULL,
+                    playlistAdd INTEGER NOT NULL,
+                    voluntaryReplay INTEGER NOT NULL,
+                    notInterested INTEGER NOT NULL,
+                    reward REAL NOT NULL,
+                    policyVersion TEXT NOT NULL,
+                    propensity REAL NOT NULL,
+                    dedupeKey TEXT NOT NULL
+                )
+            """.trimIndent())
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_resonance_events_songKey ON resonance_events (songKey)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_resonance_events_timestampMs ON resonance_events (timestampMs)")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_resonance_events_dedupeKey ON resonance_events (dedupeKey)")
+            db.execSQL("""
+                CREATE TABLE IF NOT EXISTS resonance_bandit_state (
+                    id INTEGER NOT NULL PRIMARY KEY,
+                    policyVersion TEXT NOT NULL,
+                    dimension INTEGER NOT NULL,
+                    invAMatrixJson TEXT NOT NULL,
+                    bVectorJson TEXT NOT NULL,
+                    updatesCount INTEGER NOT NULL,
+                    updatedAtMs INTEGER NOT NULL
+                )
+            """.trimIndent())
+            db.execSQL("ALTER TABLE lyrics ADD COLUMN source TEXT NOT NULL DEFAULT 'MANUAL'")
+            db.execSQL("ALTER TABLE lyrics ADD COLUMN isInstrumental INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE lyrics ADD COLUMN cachedAtMs INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE lyrics ADD COLUMN matchedTrackName TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE lyrics ADD COLUMN matchedArtistName TEXT NOT NULL DEFAULT ''")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideLayaDatabase(@ApplicationContext context: Context): LayaDatabase {
@@ -142,7 +191,7 @@ object DatabaseModule {
             context,
             LayaDatabase::class.java,
             "laya_music.db"
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
     }
 
     @Provides
@@ -165,4 +214,7 @@ object DatabaseModule {
 
     @Provides
     fun provideMissingArtworkDao(database: LayaDatabase): MissingArtworkDao = database.missingArtworkDao()
+
+    @Provides
+    fun provideResonanceDao(database: LayaDatabase): ResonanceDao = database.resonanceDao()
 }

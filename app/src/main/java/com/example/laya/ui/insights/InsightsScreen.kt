@@ -66,7 +66,8 @@ import com.example.laya.ui.theme.LocalAccentColor
 @Composable
 fun InsightsScreen(
     viewModel: InsightsViewModel = hiltViewModel(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    applyStatusBarPadding: Boolean = true
 ) {
     val selectedRange by viewModel.selectedRange.collectAsState()
     val insights by viewModel.insights.collectAsState()
@@ -79,7 +80,7 @@ fun InsightsScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .statusBarsPadding(),
+            .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {

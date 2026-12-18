@@ -39,6 +39,39 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class OnlineAutoplaySmokeTest {
     @Test
+    fun liveResonanceCatalogueTamilAndEnglishRecommendations() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("liveOnline") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferences = PreferenceManager(context)
+        val repository = LayaMusicRepository(preferences, context)
+        val database = Room.inMemoryDatabaseBuilder(context, LayaDatabase::class.java).build()
+        try {
+            val settings = com.example.laya.data.local.preferences.RecommendationPreferences(context)
+            assumeTrue(settings.read().personalizationEnabled)
+            val music = com.example.laya.data.repository.MusicRepository(database.songDao(),
+                com.example.laya.data.local.mediastore.MediaStoreScanner(context), preferences, database)
+            val resonance = com.example.laya.recommendation.ResonanceRepository(database.resonanceDao(), database.playlistDao(), music, settings)
+            val discovery = OnlineDiscovery(repository, OnlineLibraryRepository(database), resonance)
+            for ((query, expectedLanguage) in listOf("Vaseegara" to "Tamil", "Shape of You Ed Sheeran" to "English")) {
+                val seed = withTimeout(30_000) { repository.searchSongs(query, 1).getOrThrow().songs.first { song ->
+                    song.catalogueLanguage.equals(expectedLanguage, ignoreCase = true)
+                } }
+                val start = android.os.SystemClock.elapsedRealtime()
+                val suggestions = withTimeout(60_000) { discovery.recommend(seed, emptySet(), count = 20) }
+                val elapsed = android.os.SystemClock.elapsedRealtime() - start
+                val recordings = RecordingIndex(listOf(discovery.recording(seed)))
+                assertTrue(suggestions.isNotEmpty())
+                assertTrue(suggestions.all { recordings.add(discovery.recording(it)) })
+                assertTrue(suggestions.all { repository.knownTraits(it).language.equals(expectedLanguage, true) || repository.knownTraits(it).language.isNullOrBlank() })
+                val knownLanguage = suggestions.count { repository.knownTraits(it).language.equals(expectedLanguage, true) }
+                println("RECOMMENDATION_AUDIT language=$expectedLanguage count=${suggestions.size} knownLanguage=$knownLanguage artists=${suggestions.map { it.artist }.distinct().size} albums=${suggestions.map { it.album }.distinct().size} elapsedMs=$elapsed")
+            }
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
     fun liveCatalogueRecommendationsKeepLanguageAndAdvanceAfterNaturalEnd() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("liveOnline") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
