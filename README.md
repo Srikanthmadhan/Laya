@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="app/src/main/res/drawable/logo.png" width="112" alt="Laya app logo" />
+  <img src="app/src/main/res/drawable-nodpi/logo.png" width="112" alt="Laya app logo" />
   <h1>Laya</h1>
   <p>An Android music player for your local library and online discovery.</p>
 </div>
@@ -8,7 +8,7 @@
 
 ## Install
 
-1. Download the APK from [GitHub Releases](https://github.com/Srikanthmadhan/Laya/releases) on a device running **Android 8.0 (API 26) or later**. Current releases are previews.
+1. Download the APK from [GitHub Releases](https://github.com/Srikanthmadhan/Laya/releases) on a device running **Android 8.0 (API 26) or later**. Version 1.2.2 requires Android 8.0 or later.
 2. Open the APK and follow Android's installation prompts.
 3. Open Laya and grant access to audio files to index music stored on your device. Open **Online** to search the streaming catalogue.
 
@@ -17,9 +17,11 @@ Android may require permission to install apps from the source you used to open 
 ## Features
 
 - **Offline library.** Browse songs, albums, artists, and folders. Search your device library, save favourites and bookmarks, and manage playlists without an internet connection.
-- **Online discovery.** Search the catalogue, browse artists and albums, and find related tracks with autoplay. The published Android build connects directly to the catalogue over HTTPS. Streaming availability depends on the provider, region, and recording.
+- **Online discovery.** Search the catalogue, browse expanded artist profiles and complete album tracklists, and find related tracks with autoplay. The published Android build connects directly to the catalogue over HTTPS. Streaming availability depends on the provider, region, and recording.
 - **Playback and queue.** Shuffle, repeat, add tracks with **Play Next**, and restore your queue and recent position. Use Android's notification and lock-screen controls during background playback.
 - **Audio and lyrics.** Adjust the equalizer, bass boost, and loudness on supported devices. Import your own TXT or LRC lyrics, including line and word timing where the file provides it.
+- **Resonance.** On-device metadata ranking combines qualified listening, context, favourites, playlist membership and feedback. Autoplay queues eligible tracks after manual and album/playlist entries.
+- **Recap Studio.** Export custom online, offline or combined listening analytics as HTML, JSON or CSV, with embedded artwork in visual reports and shareable recap artwork.
 - **Playlists and insights.** Create and reorder playlists, export them as CSV, JSON, or TXT, and explore listening history and playlist composition. Laya tracks online and offline listening separately.
 
 ## Import playlists
@@ -66,7 +68,7 @@ On Windows, build instrumentation tests with `.\gradlew.bat :app:assembleDebugAn
 
 Laya uses Kotlin and Jetpack Compose with Hilt. A Media3 service owns ExoPlayer and serves both local and online playback. Android MediaStore indexes local audio, Room stores library and playback data, and DataStore stores preferences. OkHttp handles catalogue requests.
 
-See [Verification](VERIFICATION.md) for build results and device coverage, and the [Changelog](CHANGELOG.md) for release changes.
+See [Recommendation and autoplay audit](RECOMMENDATION_AUDIT.md), [Test report](TEST_REPORT.md) and [Changelog](CHANGELOG.md) for verification and release changes.
 
 ## Privacy and services
 
