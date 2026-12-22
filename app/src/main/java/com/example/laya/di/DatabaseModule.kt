@@ -184,6 +184,14 @@ object DatabaseModule {
         }
     }
 
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE online_hours ADD COLUMN streamedMs INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE online_hours ADD COLUMN downloadedMs INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE play_events ADD COLUMN listeningIntervals TEXT")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideLayaDatabase(@ApplicationContext context: Context): LayaDatabase {
@@ -191,7 +199,7 @@ object DatabaseModule {
             context,
             LayaDatabase::class.java,
             "laya_music.db"
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
     }
 
     @Provides

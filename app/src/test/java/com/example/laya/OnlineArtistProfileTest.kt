@@ -21,6 +21,36 @@ import org.junit.Test
 class OnlineArtistProfileTest {
 
     @Test
+    fun individualCreditsPreserveProviderIdsRolesAndPortraits() {
+        val raw = Json.parseToJsonElement("""{"more_info":{"artistMap":{
+            "primary_artists":[{"id":"101","name":"Anirudh","image":"https://example.com/a.png"}],
+            "featured_artists":[{"id":"202","name":"Anumita","role":"Singer","image":"https://example.com/b.png"}],
+            "artists":[{"id":"202","name":"Anumita"},{"name":"Anirudh"},{"name":"Missing ID"}]
+        }}}""") as JsonObject
+        val credits = OnlineArtistCatalogue.extractArtistCredits(raw)
+        assertEquals(listOf("101", "202", null), credits.map { it.id })
+        assertEquals("Anumita", credits[1].name)
+        assertEquals("Singer", credits[1].role)
+        assertEquals("https://example.com/b.png", credits[1].artwork)
+        val wrong = com.example.laya.data.remote.LayaArtist("101", "Anirudh", null)
+        val selected = com.example.laya.data.remote.LayaArtist("202", "Anumita", null)
+        assertEquals("202", com.example.laya.data.remote.uniqueArtistMatch("Anumita", listOf(wrong, selected))?.id)
+        assertNull(com.example.laya.data.remote.uniqueArtistMatch("Missing ID", listOf(wrong, selected)))
+        assertNull(com.example.laya.data.remote.uniqueArtistMatch("Anumita", listOf(selected, selected.copy(id = "303"))))
+    }
+
+    @Test
+    fun profileRejectsMismatchedProviderIdentity() = runBlocking<Unit> {
+        val catalogue = OnlineArtistCatalogue()
+        val mismatch = runCatching {
+            catalogue.getOrFetch("202") { _, _, _, _, _ ->
+                Json.parseToJsonElement("""{"artistId":"101","name":"Anirudh"}""") as JsonObject
+            }
+        }
+        assertTrue(mismatch.isFailure)
+    }
+
+    @Test
     fun parsesCompleteArtistProfileWithDiscographyCategoriesPlaylistsAndRelatedArtists() = runBlocking {
         var now = 1_000L
         var calls = 0

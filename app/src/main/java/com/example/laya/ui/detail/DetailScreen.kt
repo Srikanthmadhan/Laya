@@ -54,7 +54,10 @@ fun DetailScreen(
     onAlbumClick: (String) -> Unit = {},
     viewModel: DetailViewModel = hiltViewModel(),
     modifier: Modifier = Modifier,
-    onCollectionPlayAt: ((List<Song>, Int, String, Boolean?) -> Unit)? = null
+    onCollectionPlayAt: ((List<Song>, Int, String, Boolean?) -> Unit)? = null,
+    onQueuePlaylist: ((List<Song>) -> Unit)? = null,
+    onFindSongs: (() -> Unit)? = null,
+    highlightedTrackKey: String? = null
 ) {
     LaunchedEffect(type) {
         viewModel.load(type)
@@ -71,6 +74,13 @@ fun DetailScreen(
     val popularTracks by viewModel.popularTracks.collectAsState()
     val artistAlbums by viewModel.artistAlbums.collectAsState()
     val appearsOnTracks by viewModel.appearsOnTracks.collectAsState()
+
+    if (type is DetailType.PlaylistDetail) {
+        OfflinePlaylistDetails(title, artworkUri, tracks, onBackClick, onSongClick, onPlayAll,
+            onShuffleAll, onCollectionPlayAt, onTrackMoreClick, onQueuePlaylist, onFindSongs,
+            viewModel::renamePlaylist, viewModel::removeSongFromPlaylist, modifier)
+        return
+    }
 
     val totalDurationMs = tracks.sumOf { it.durationMs }
     val totalMinutes = totalDurationMs / 60000L
@@ -271,6 +281,7 @@ fun DetailScreen(
                 isCurrentSong = false,
                 isPlaying = false,
                 index = index + 1,
+                highlighted = song.stableSongKey == highlightedTrackKey,
                 onClick = {
                     if (onCollectionPlayAt != null) onCollectionPlayAt(tracks, index, title, null)
                     else onSongClick(song)

@@ -10,6 +10,7 @@ import com.example.laya.recommendation.ResonanceRepository
 import com.example.laya.recommendation.ResonanceShelf
 import com.example.laya.recommendation.ResonanceSignalBreakdown
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -26,7 +27,8 @@ import javax.inject.Inject
 class HomeViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
     playlistRepository: PlaylistRepository,
-    private val resonanceRepository: ResonanceRepository
+    private val resonanceRepository: ResonanceRepository,
+    recommendationPreferences: com.example.laya.data.local.preferences.RecommendationPreferences
 ) : ViewModel() {
 
     private val refreshTrigger = MutableStateFlow(0)
@@ -53,7 +55,7 @@ class HomeViewModel @Inject constructor(
     val madeForYouAlbums: StateFlow<List<Album>> = musicRepository.getMadeForYouAlbums(20)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val resonanceShelves: StateFlow<List<ResonanceShelf>> = combine(
+    private val generatedShelves: StateFlow<List<ResonanceShelf>> = combine(
         musicRepository.getAllSongs(),
         resonanceRepository.resetVersion,
         resonanceRepository.personalizationEnabled,
@@ -62,8 +64,19 @@ class HomeViewModel @Inject constructor(
     ) { songs, _, enabled, _, _ ->
         songs.size to enabled
     }.mapLatest { (_, enabled) ->
-        if (!enabled) emptyList() else runCatching { resonanceRepository.generateOfflineShelves() }.getOrDefault(emptyList())
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        if (!enabled) emptyList() else try {
+            resonanceRepository.generateOfflineShelves()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val resonanceShelves = combine(generatedShelves, recommendationPreferences.excludedTrackKeys) { shelves, hidden ->
+        shelves.map { shelf -> shelf.copy(songs = shelf.songs.filterNot { it.stableSongKey in hidden }) }
+            .filter { it.songs.isNotEmpty() }
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     fun refreshShelves() {
         refreshTrigger.value++

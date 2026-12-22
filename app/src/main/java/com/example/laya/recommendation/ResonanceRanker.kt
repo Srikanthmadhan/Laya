@@ -7,6 +7,7 @@ import com.example.laya.playback.player.isAlternateVersion
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.random.Random
 
 /**
  * Multi-signal Resonance ranker with automatic weight renormalization,
@@ -14,13 +15,6 @@ import kotlin.math.ln
  * diversity-aware greedy sequencing.
  */
 object ResonanceRanker {
-
-    private const val W_TASTE = 0.30f
-    private const val W_SESSION = 0.25f
-    private const val W_GRAPH = 0.15f
-    private const val W_CONTEXT = 0.10f
-    private const val W_DISCOVERY = 0.10f
-    private const val W_TRANSITION = 0.10f
 
     fun buildContextVector(
         taste: Float,
@@ -76,7 +70,15 @@ object ResonanceRanker {
         precomputedVectors: Map<String, FloatArray>? = null,
         precomputedGraph: Map<String, Float>? = null,
         precomputedTransitions: ResonanceTransitionModel? = null,
-        excludedRecordings: List<RecordingIdentity> = emptyList()
+        excludedRecordings: List<RecordingIdentity> = emptyList(),
+        objective: RecommendationObjective = RecommendationObjective.AUTOPLAY,
+        weights: RecommendationWeights = RecommendationWeights.forObjective(objective),
+        historicalWeights: Map<String, Float> = emptyMap(),
+        exposures: Map<String, RecommendationExposure> = emptyMap(),
+        recentPlayedKeys: Set<String> = emptySet(),
+        upcomingKeys: List<String> = emptyList(),
+        relatedKeys: Set<String> = emptySet(),
+        random: Random = Random.Default
     ): List<ResonanceRecommendation> {
         if (candidates.isEmpty() || count <= 0) return emptyList()
 
@@ -87,7 +89,12 @@ object ResonanceRanker {
                 } else map
             }
 
-        val tasteVec = ResonanceFeatureSpace.buildUserTasteVector(events, trackVectors, nowMs)
+        val observedEvents = events.filter { it.timestampMs <= nowMs }
+        val tasteVec = ResonanceFeatureSpace.buildUserTasteVector(observedEvents, trackVectors, nowMs, historicalWeights)
+            ?: ResonanceFeatureSpace.buildSessionVector(
+                candidates.asSequence().filter { it.isLiked || it.inPlaylist }.take(24).map { it.songKey }.toList(),
+                trackVectors
+            )
         val sessionVec = ResonanceFeatureSpace.buildSessionVector(
             if (sessionKeys.isNotEmpty()) sessionKeys else listOfNotNull(seed?.songKey),
             trackVectors
@@ -95,11 +102,11 @@ object ResonanceRanker {
         val graphScores = precomputedGraph ?: ResonanceGraph(
             tracks = if (seed != null && candidates.none { it.songKey == seed.songKey }) candidates + seed else candidates,
             playlistsByTrack = playlistsByTrack,
-            events = events,
+            events = observedEvents,
             nowMs = nowMs
-        ).personalizedProximity(if (sessionKeys.isNotEmpty()) sessionKeys else listOfNotNull(seed?.songKey))
+        ).personalizedProximity((sessionKeys + listOfNotNull(seed?.songKey)).distinct(), nowMs)
 
-        val transitionModel = precomputedTransitions ?: ResonanceTransitionModel(events, nowMs)
+        val transitionModel = precomputedTransitions ?: ResonanceTransitionModel(observedEvents, nowMs)
         val seedKey = seed?.songKey
         val transitionAvailable = seedKey != null && transitionModel.hasTransitions(seedKey)
 
@@ -109,7 +116,8 @@ object ResonanceRanker {
         val trackPlays = HashMap<String, Int>()
         val trackNotInterested = HashSet<String>()
         val lastPlayedAt = HashMap<String, Long>()
-        for (ev in events) {
+        for (ev in observedEvents) {
+            if (ev.outcome in setOf(PlaybackOutcome.FAILURE.name, PlaybackOutcome.INTERRUPTED.name, PlaybackOutcome.PAUSED.name)) continue
             if (ev.notInterested) trackNotInterested.add(ev.songKey)
             if (ev.outcome == PlaybackOutcome.EARLY_SKIP.name || ev.outcome == PlaybackOutcome.SKIP.name) {
                 trackSkips[ev.songKey] = (trackSkips[ev.songKey] ?: 0) + 1
@@ -125,15 +133,14 @@ object ResonanceRanker {
 
         val tasteAvailable = tasteVec != null
         val sessionAvailable = sessionVec != null
-        val graphAvailable = graphScores.isNotEmpty()
+        val graphAvailable = graphScores.isNotEmpty() || relatedKeys.isNotEmpty()
         val seedVec = seedKey?.let(trackVectors::get)
 
-        val weightSum = (if (tasteAvailable) W_TASTE else 0f) +
-            (if (sessionAvailable) W_SESSION else 0f) +
-            (if (graphAvailable) W_GRAPH else 0f) +
-            W_CONTEXT +
-            W_DISCOVERY +
-            (if (transitionAvailable) W_TRANSITION else 0f)
+        val contextAvailable = seed != null
+        val weightSum = (if (tasteAvailable) weights.taste else 0f) +
+            (if (sessionAvailable || transitionAvailable) weights.session else 0f) +
+            (if (graphAvailable) weights.graph else 0f) +
+            (if (contextAvailable) weights.context else 0f) + weights.discovery
 
         val normFactor = if (weightSum > 1e-5f) 1f / weightSum else 1f
         val seedLang = seed?.languageKey.orEmpty()
@@ -151,7 +158,8 @@ object ResonanceRanker {
             if (!candidate.song.isAvailable) continue
             if (key == seedKey || key in excludedKeys || key in trackNotInterested) continue
             if (candidate.artistKeys.any(excludedArtists::contains)) continue
-            if (seedLang.isNotEmpty() && candidate.languageKey.isNotEmpty() && seedLang != candidate.languageKey) continue
+            if (objective in setOf(RecommendationObjective.AUTOPLAY, RecommendationObjective.RADIO) &&
+                seedLang.isNotEmpty() && candidate.languageKey.isNotEmpty() && seedLang != candidate.languageKey) continue
 
             val tv = trackVectors[key] ?: continue
             if (seed?.recordingIdentity?.isRemasterSibling(candidate.recordingIdentity) == true) continue
@@ -159,7 +167,7 @@ object ResonanceRanker {
 
             val tasteSim = if (tasteVec != null) ((ResonanceFeatureSpace.cosine(tasteVec, tv) + 1f) * 0.5f) else 0f
             val sessionSim = if (sessionVec != null) ((ResonanceFeatureSpace.cosine(sessionVec, tv) + 1f) * 0.5f) else 0f
-            val graphSim = graphScores[key] ?: 0f
+            val graphSim = maxOf(graphScores[key] ?: 0f, if (key in relatedKeys) .35f else 0f)
 
             val seedAnchorSim = if (seedVec != null) ((ResonanceFeatureSpace.cosine(seedVec, tv) + 1f) * 0.5f) else 0.5f
             val sameArtist = seed != null && candidate.artistKeys.any(seed.artistKeys::contains)
@@ -174,18 +182,23 @@ object ResonanceRanker {
                     (if (closeYear) 0.05f else 0f)
                 ).coerceIn(0f, 1f)
 
-            val totalPlays = (candidate.playCount + (trackPlays[key] ?: 0)).coerceAtLeast(0)
+            val totalPlays = maxOf(candidate.playCount, trackPlays[key] ?: 0).coerceAtLeast(0)
+            if (objective == RecommendationObjective.REDISCOVER && totalPlays == 0 && !candidate.isLiked && key !in historicalWeights) continue
             val novelty = (1f / (1f + ln(1f + totalPlays.toFloat()))).coerceIn(0f, 1f)
-            val discoveryScore = (novelty * (0.4f + 0.6f * discoveryIntensity.coerceIn(0f, 1f))).coerceIn(0f, 1f)
-            val transitionProb = if (transitionAvailable && seedKey != null) transitionModel.probability(seedKey, key) else 0f
-
+            val relevance = maxOf(graphSim, contextScore, if (tasteAvailable) tasteSim else 0f,
+                if (sessionAvailable) (sessionSim - .5f).coerceAtLeast(0f) * 2f else 0f)
+            val discoveryScore = if (objective == RecommendationObjective.REDISCOVER) {
+                val ageDays = lastPlayedAt[key]?.let { (nowMs - it).coerceAtLeast(0L) / 86_400_000f } ?: 90f
+                (ageDays / 30f).coerceIn(0f, 1f)
+            } else novelty * (if (contextAvailable || tasteAvailable || graphAvailable) .35f + .65f * relevance else 1f)
+            val transitionProb = if (transitionAvailable) transitionModel.probability(requireNotNull(seedKey), key) else 0f
+            val sessionSignal = if (transitionAvailable) .75f * sessionSim + .25f * transitionProb else sessionSim
             val weightedScore = (
-                (if (tasteAvailable) W_TASTE * tasteSim else 0f) +
-                    (if (sessionAvailable) W_SESSION * sessionSim else 0f) +
-                    (if (graphAvailable) W_GRAPH * graphSim else 0f) +
-                    W_CONTEXT * contextScore +
-                    W_DISCOVERY * discoveryScore +
-                    (if (transitionAvailable) W_TRANSITION * transitionProb else 0f)
+                (if (tasteAvailable) weights.taste * tasteSim else 0f) +
+                    (if (sessionAvailable || transitionAvailable) weights.session * sessionSignal else 0f) +
+                    (if (graphAvailable) weights.graph * graphSim else 0f) +
+                    (if (contextAvailable) weights.context * contextScore else 0f) +
+                    weights.discovery * discoveryScore
                 ) * normFactor
 
             val skips = trackSkips[key] ?: 0
@@ -204,13 +217,18 @@ object ResonanceRanker {
             } else 0f
             val skipPenalty = (skips.coerceAtMost(4) * 0.12f)
             val altPenalty = if (isAlternateVersion(candidate.song)) 0.08f else 0f
-            val totalPenalty = recencyPenalty + skipPenalty + altPenalty
+            val exposurePenalty = exposures[key]?.let { exposure ->
+                val hours = (nowMs - exposure.lastAtMs).coerceAtLeast(0L) / 3_600_000f
+                (.16f + .04f * exposure.count.coerceAtMost(4)) * exp(-hours / 6f)
+            } ?: 0f
+            val repeatedPenalty = if (key in recentPlayedKeys) .20f else 0f
+            val totalPenalty = recencyPenalty + skipPenalty + altPenalty + exposurePenalty + repeatedPenalty
 
             val finalScore = (weightedScore + banditBonus - totalPenalty).coerceAtLeast(0f)
 
             val reasons = buildList {
-                if (sameArtist && seed != null) add("Same artist as ${seed.song.title}")
-                if (sameAlbum && seed != null) add("From album ${candidate.song.album}")
+                if (sameArtist) add("Same artist as ${requireNotNull(seed).song.title}")
+                if (sameAlbum) add("From album ${candidate.song.album}")
                 if (sameGenre && candidate.song.genre != "Unknown") add("Matches ${candidate.song.genre}")
                 if (tasteAvailable && tasteSim >= 0.62f) add("Matches your long-term taste")
                 if (sessionAvailable && sessionSim >= 0.62f) add("Fits your current session")
@@ -244,58 +262,71 @@ object ResonanceRanker {
         if (scored.isEmpty()) return emptyList()
         scored.sortWith(compareByDescending<ResonanceRecommendation> { it.score }.thenBy { it.song.stableSongKey })
 
-        // Compute softmax propensity across top candidates
+        // Keep a bounded high-relevance pool, deduplicated by canonical recording.
         val topPool = scored.asSequence().filter { rec ->
-            val meta = candidatesByKey.getValue(rec.song.stableSongKey)
-            seenRecordings.add(meta.recordingIdentity)
-        }.take((count * 5).coerceAtLeast(20)).toList()
+            seenRecordings.add(candidatesByKey.getValue(rec.song.stableSongKey).recordingIdentity)
+        }.take((count * 8).coerceIn(24, 240)).toMutableList()
         if (topPool.isEmpty()) return emptyList()
-        val maxLogit = topPool.first().score
-        var expSum = 0f
-        for (item in topPool) {
-            expSum += exp(((item.score - maxLogit) * 6f).coerceIn(-12f, 0f))
-        }
 
-        // Diversity-aware greedy reranking (relax artist/album limits for tiny catalogues)
         val result = ArrayList<ResonanceRecommendation>(count)
-        val artistCap = if (topPool.size < 8) 3 else 2
-        val albumCap = if (topPool.size < 8) 3 else 2
         val artistCounts = HashMap<String, Int>()
         val albumCounts = HashMap<String, Int>()
-        val byKey = candidatesByKey
-
+        for (key in upcomingKeys) {
+            val track = candidatesByKey[key] ?: continue
+            track.artistKeys.firstOrNull()?.let { artistCounts.merge(it, 1, Int::plus) }
+            if (track.albumKey.isNotEmpty()) albumCounts.merge(track.albumKey, 1, Int::plus)
+        }
         var lastArtist: String? = null
-        val deferred = ArrayList<ResonanceRecommendation>()
-
-        fun trySelect(rec: ResonanceRecommendation, strict: Boolean): Boolean {
-            val meta = byKey[rec.song.stableSongKey] ?: return false
-            val primaryArtist = meta.artistKeys.firstOrNull()
-            if (strict && primaryArtist != null) {
-                if (primaryArtist == lastArtist && topPool.size >= 6) return false
-                if ((artistCounts[primaryArtist] ?: 0) >= artistCap) return false
-            }
-            if (strict && meta.albumKey.isNotEmpty() && (albumCounts[meta.albumKey] ?: 0) >= albumCap) {
-                return false
-            }
-            val prop = (exp(((rec.score - maxLogit) * 6f).coerceIn(-12f, 0f)) / expSum.coerceAtLeast(1e-6f))
-                .coerceIn(0.01f, 1f)
-            result += rec.copy(breakdown = rec.breakdown.copy(propensity = prop))
-            lastArtist = primaryArtist
-            if (primaryArtist != null) artistCounts[primaryArtist] = (artistCounts[primaryArtist] ?: 0) + 1
-            if (meta.albumKey.isNotEmpty()) albumCounts[meta.albumKey] = (albumCounts[meta.albumKey] ?: 0) + 1
-            return true
+        val highConfidence = topPool.take((count * 2).coerceAtLeast(6)).mapTo(hashSetOf()) { it.song.stableSongKey }
+        val unheard = topPool.filter { rec ->
+            val key = rec.song.stableSongKey
+            candidatesByKey.getValue(key).playCount == 0 && (trackPlays[key] ?: 0) == 0 && key !in historicalWeights
+        }.mapTo(hashSetOf()) { it.song.stableSongKey }
+        val noveltySlots = when (objective) {
+            RecommendationObjective.DISCOVER -> 5
+            RecommendationObjective.REDISCOVER -> 0
+            else -> (3 + (discoveryIntensity - .20f) * 4).toInt().coerceIn(2, 5)
         }
 
-        for (rec in topPool) {
-            if (result.size >= count) break
-            if (!trySelect(rec, strict = true)) deferred += rec
-        }
-        // Progressive relaxation if strict diversity left fewer than `count`
-        if (result.size < count) {
-            for (rec in deferred) {
-                if (result.size >= count) break
-                trySelect(rec, strict = false)
+        while (result.size < count && topPool.isNotEmpty()) {
+            val diverse = topPool.filter { rec ->
+                val meta = candidatesByKey.getValue(rec.song.stableSongKey)
+                val artist = meta.artistKeys.firstOrNull()
+                (artist == null || ((artistCounts[artist] ?: 0) < 2 && artist != lastArtist)) &&
+                    (meta.albumKey.isEmpty() || (albumCounts[meta.albumKey] ?: 0) < 2)
             }
+            val eligible = diverse.ifEmpty { topPool }
+            val slot = result.size % 10
+            val objectivePool = when {
+                slot == 9 && objective != RecommendationObjective.REDISCOVER ->
+                    eligible.filter { it.breakdown.graph > .08f && it.song.stableSongKey !in highConfidence }
+                slot in (9 - noveltySlots)..8 && noveltySlots > 0 ->
+                    eligible.filter { it.song.stableSongKey in unheard && (it.breakdown.graph > 0f || it.breakdown.context > .18f || !contextAvailable) }
+                else -> eligible.filter { it.song.stableSongKey in highConfidence }
+            }.ifEmpty { eligible }
+            val target = objectivePool.filter { rec ->
+                exposures[rec.song.stableSongKey]?.let { nowMs - it.lastAtMs >= 10 * 60_000L } ?: true
+            }.ifEmpty { objectivePool }
+            val maxScore = target.maxOf { it.score }
+            val probabilities = target.map { exp(((it.score - maxScore) * 10f).coerceIn(-14f, 0f)) }
+            val sum = probabilities.sum()
+            var draw = random.nextFloat() * sum
+            var selectedIndex = target.lastIndex
+            for (index in probabilities.indices) {
+                draw -= probabilities[index]
+                if (draw <= 0f) {
+                    selectedIndex = index
+                    break
+                }
+            }
+            val selected = target[selectedIndex]
+            val probability = (probabilities[selectedIndex] / sum.coerceAtLeast(1e-6f)).coerceIn(0.0001f, 1f)
+            result += selected.copy(breakdown = selected.breakdown.copy(propensity = probability))
+            topPool.remove(selected)
+            val meta = candidatesByKey.getValue(selected.song.stableSongKey)
+            lastArtist = meta.artistKeys.firstOrNull()
+            lastArtist?.let { artistCounts.merge(it, 1, Int::plus) }
+            if (meta.albumKey.isNotEmpty()) albumCounts.merge(meta.albumKey, 1, Int::plus)
         }
         return result
     }

@@ -31,6 +31,8 @@ data class RecapPlaylistScope(
     val songKeys: Set<String>
 )
 
+enum class RecapRanking { SONGS, ARTISTS, ALBUMS, LANGUAGES, GENRES, REPLAYS, SKIPS, HOURS, NEW_ARTISTS }
+
 data class RecapFilter(
     val source: InsightsSourceFilter = InsightsSourceFilter.BOTH,
     val range: RecapTimeRange = RecapTimeRange.LAST_30_DAYS,
@@ -42,8 +44,11 @@ data class RecapFilter(
     val selectedPlaylistIds: Set<String> = emptySet(),
     val selectedLanguages: Set<String> = emptySet(),
     val selectedGenres: Set<String> = emptySet(),
-    val rankingLimit: Int = 5
-)
+    val rankingLimit: Int = 5,
+    val rankingLimits: Map<RecapRanking, Int> = emptyMap()
+) {
+    fun limit(category: RecapRanking): Int = (rankingLimits[category] ?: rankingLimit).coerceAtLeast(1)
+}
 
 data class RecapRankedEntry(
     val key: String,
@@ -110,7 +115,9 @@ data class LayaRecapData(
     val timeline: List<RecapTimelinePoint>,
     val filteredByPlaylistMembership: Boolean,
     val playlistMembershipNote: String?,
-    val facets: RecapFilterFacets
+    val facets: RecapFilterFacets,
+    val hourlyListening: List<RecapDistributionEntry> = emptyList(),
+    val newlyDiscoveredArtists: List<RecapRankedEntry> = emptyList()
 ) {
     val isEmpty: Boolean get() = totalListeningMs == 0L && qualifiedPlayCount == 0
 }
@@ -163,8 +170,7 @@ internal fun calculateLayaRecap(
     today: LocalDate,
     zone: ZoneId = ZoneId.systemDefault()
 ): LayaRecapData {
-    val effectiveLimit = filter.rankingLimit.coerceIn(1, 50)
-    val dedupedOffline = offlineEvents.distinctBy { it.id }
+    val dedupedOffline = offlineEvents.distinctBy { if (it.id > 0) it.id else it }.filter { it.listenedMs > 0 }
 
     val onlineHoursByDayTrack = onlineHours.groupBy { it.day to it.trackKey }
     val legacyByDayTrack = legacyOnlineListening.groupBy { it.day to it.key }
@@ -185,23 +191,25 @@ internal fun calculateLayaRecap(
         ) {
             continue
         }
-        allRecords += RecapAggRecord(
-            key = ev.songKey,
-            song = song,
-            title = song?.title?.takeIf(String::isNotBlank) ?: ev.songTitle.ifBlank { "Unknown track" },
-            artist = song?.artist?.takeIf(String::isNotBlank) ?: ev.artist.ifBlank { "Unknown artist" },
-            album = song?.album?.takeIf(String::isNotBlank) ?: "Unknown",
-            language = song.resolvedLanguage(),
-            genre = song.resolvedGenre(),
-            isOnlineOrigin = originOnline,
-            isDownloaded = downloaded,
-            day = day,
-            hour = zoned.hour,
-            listenedMs = ev.listenedMs.coerceAtLeast(0L),
-            plays = if (ev.isSkipped && ev.listenedMs < 15_000L) 0 else 1,
-            skips = if (ev.isSkipped) 1 else 0,
-            completions = if (ev.isCompleted) 1 else 0
-        )
+        for (slice in ev.listeningSlices(zone)) {
+            allRecords += RecapAggRecord(
+                key = ev.songKey,
+                song = song,
+                title = song?.title?.takeIf(String::isNotBlank) ?: ev.songTitle.ifBlank { "Unknown track" },
+                artist = song?.artist?.takeIf(String::isNotBlank) ?: ev.artist.ifBlank { "Unknown artist" },
+                album = song?.album?.takeIf(String::isNotBlank) ?: "Unknown",
+                language = song.resolvedLanguage(),
+                genre = song.resolvedGenre(),
+                isOnlineOrigin = originOnline,
+                isDownloaded = downloaded,
+                day = slice.day,
+                hour = slice.hour,
+                listenedMs = slice.listenedMs,
+                plays = slice.plays,
+                skips = slice.skips,
+                completions = slice.completions
+            )
+        }
     }
 
     val combinedOnlineRows = buildList {
@@ -228,6 +236,7 @@ internal fun calculateLayaRecap(
     }
 
     for (h in combinedOnlineRows) {
+        if (h.listenedMs <= 0 && h.plays <= 0 && h.sessions <= 0) continue
         val day = runCatching { LocalDate.parse(h.day) }.getOrNull() ?: continue
         val song = songsByKey[h.trackKey]
         val downloaded = song.isDownloadedOnlineTrack()
@@ -334,21 +343,22 @@ internal fun calculateLayaRecap(
 
     val topSongs = topSongsAll
         .sortedWith(compareByDescending<RecapRankedEntry> { it.listenedMs }.thenByDescending { it.plays }.thenBy { it.title })
-        .take(effectiveLimit)
+        .take(filter.limit(RecapRanking.SONGS))
 
     val mostReplayed = topSongsAll
-        .filter { it.plays > 0 }
+        .filter { it.plays >= 2 }
         .sortedWith(compareByDescending<RecapRankedEntry> { it.plays }.thenByDescending { it.listenedMs }.thenBy { it.title })
-        .take(effectiveLimit)
+        .take(filter.limit(RecapRanking.REPLAYS))
 
     val mostSkipped = topSongsAll
         .filter { it.skips > 0 }
         .sortedWith(compareByDescending<RecapRankedEntry> { it.skips }.thenBy { it.plays }.thenBy { it.title })
-        .take(effectiveLimit)
+        .take(filter.limit(RecapRanking.SKIPS))
 
     val artistGroups = HashMap<String, MutableList<RecapAggRecord>>()
     val artistNames = HashMap<String, String>()
     for (rec in filtered) {
+        if (rec.artist.equals("Unknown artist", true)) continue
         val credits = ArtistCreditParser.parse(rec.artist, rec.title).map { it.name }.filter { catalogText(it).isNotEmpty() }
             .ifEmpty { listOf(rec.artist) }
         for (name in credits) {
@@ -357,7 +367,7 @@ internal fun calculateLayaRecap(
             artistGroups.getOrPut(k) { ArrayList() }.add(rec)
         }
     }
-    val topArtists = artistGroups.entries.map { (key, rows) ->
+    val allArtists = artistGroups.entries.map { (key, rows) ->
         val trackCount = rows.map { it.key }.distinct().size
         RecapRankedEntry(
             key = key,
@@ -369,9 +379,9 @@ internal fun calculateLayaRecap(
             isOnline = rows.any { it.isOnlineOrigin }
         )
     }.sortedWith(compareByDescending<RecapRankedEntry> { it.listenedMs }.thenByDescending { it.plays }.thenBy { it.title })
-        .take(effectiveLimit)
+    val topArtists = allArtists.take(filter.limit(RecapRanking.ARTISTS))
 
-    val albumGroups = filtered.groupBy { catalogText(it.album).ifBlank { "unknown" } }
+    val albumGroups = filtered.filter { catalogText(it.album) !in setOf("", "unknown", "unknown album") }.groupBy { catalogText(it.album) }
     val topAlbums = albumGroups.entries
         .filter { (key, rows) -> key != "unknown" || rows.any { it.album == "Unknown" } }
         .map { (key, rows) ->
@@ -387,13 +397,13 @@ internal fun calculateLayaRecap(
             )
         }
         .sortedWith(compareByDescending<RecapRankedEntry> { it.listenedMs }.thenByDescending { it.plays }.thenBy { it.title })
-        .take(effectiveLimit)
+        .take(filter.limit(RecapRanking.ALBUMS))
 
     val uniqueArtistsCount = artistGroups.keys.count { it.isNotEmpty() && it != "unknown artist" }
     val uniqueAlbumsCount = albumGroups.keys.count { it.isNotEmpty() && it != "unknown" }
 
-    val topLanguages = buildDistribution(filtered, totalMs, effectiveLimit) { it.language }
-    val topGenres = buildDistribution(filtered, totalMs, effectiveLimit) { it.genre }
+    val topLanguages = buildDistribution(filtered, totalMs, filter.limit(RecapRanking.LANGUAGES)) { it.language }
+    val topGenres = buildDistribution(filtered, totalMs, filter.limit(RecapRanking.GENRES)) { it.genre }
 
     val activeDays = filtered.filter { it.listenedMs > 0L || it.plays > 0 }.mapTo(HashSet()) { it.day }
     val streaks = listeningStreaks(activeDays, endDay)
@@ -417,6 +427,27 @@ internal fun calculateLayaRecap(
                 plays = rows.sumOf { it.plays }
             )
         }
+
+    val firstArtistDays = mutableMapOf<String, LocalDate>()
+    for (record in allRecords) {
+        if (record.plays <= 0 && record.listenedMs <= 0) continue
+        for (credit in ArtistCreditParser.parse(record.artist, record.title)) {
+            val key = catalogText(credit.name)
+            if (key.isNotBlank() && key != "unknown artist") {
+                val previous = firstArtistDays[key]
+                if (previous == null || record.day < previous) firstArtistDays[key] = record.day
+            }
+        }
+    }
+    val discovered = allArtists.filter { artist -> firstArtistDays[artist.key]?.let { it in startDay..endDay } == true }
+        .map { it.copy(subtitle = "First recorded ${firstArtistDays[it.key]}") }
+        .take(filter.limit(RecapRanking.NEW_ARTISTS))
+    val hourlyListening = filtered.filter { it.hour != null }.groupBy { it.hour!! }.entries.map { (hour, rows) ->
+        val elapsed = rows.sumOf { it.listenedMs }
+        RecapDistributionEntry("%02d:00".format(Locale.ROOT, hour), elapsed, rows.sumOf { it.plays },
+            if (totalMs > 0) elapsed.toFloat() / totalMs else 0f)
+    }.sortedWith(compareByDescending<RecapDistributionEntry> { it.listenedMs }.thenBy { it.label })
+        .take(filter.limit(RecapRanking.HOURS))
 
     val daySpan = (ChronoUnit.DAYS.between(startDay, endDay) + 1L).coerceAtLeast(1L)
     val avgDailyMs = if (totalMs > 0L) totalMs / daySpan else 0L
@@ -451,7 +482,9 @@ internal fun calculateLayaRecap(
         playlistMembershipNote = if (playlistFilterActive) {
             "Filtered by current playlist membership (historical playback context may differ)."
         } else null,
-        facets = facets
+        facets = facets,
+        hourlyListening = hourlyListening,
+        newlyDiscoveredArtists = discovered
     )
 }
 

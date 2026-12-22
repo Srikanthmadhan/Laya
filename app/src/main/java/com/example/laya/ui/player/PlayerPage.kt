@@ -4,6 +4,8 @@ import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -71,12 +73,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.laya.data.local.preferences.PlayerLayout
 import com.example.laya.domain.model.Song
-import com.example.laya.domain.parser.ArtistCreditParser
+import com.example.laya.data.remote.ArtistCredit
+import com.example.laya.data.remote.parsedArtistCredits
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import com.example.laya.playback.download.OnlineDownloadStatus
 import com.example.laya.playback.player.RepeatMode as LayaRepeatMode
 import com.example.laya.ui.common.ArtworkImage
 import com.example.laya.ui.common.TrackDownloadStatusButton
-import com.example.laya.ui.theme.harmonyAccent
 import com.example.laya.ui.theme.LocalReducedMotion
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -97,9 +100,11 @@ import kotlinx.coroutines.delay
 fun PlayerPage(
     song: Song?,
     isPlaying: Boolean,
+    appearance: com.example.laya.data.local.preferences.AppPreferences = com.example.laya.data.local.preferences.AppPreferences(),
+    pageVisible: Boolean = true,
+    playerAccent: Color = Color.White,
     isBuffering: Boolean = false,
     onlineBitrate: Int? = null,
-    artworkTintEnabled: Boolean = true,
     bufferedPosition: kotlinx.coroutines.flow.StateFlow<Long>? = null,
     currentPositionMs: Long,
     durationMs: Long,
@@ -117,83 +122,70 @@ fun PlayerPage(
     onLyricsPreviewClick: () -> Unit,
     onMoreClick: () -> Unit,
     onQueueClick: () -> Unit = {},
-    onGoToArtist: (String) -> Unit = {},
+    loadArtistCredits: suspend (Song) -> List<ArtistCredit> = { parsedArtistCredits(it) },
+    onOpenArtistCredit: suspend (Song, ArtistCredit) -> Boolean = { _, _ -> false },
     downloadStatus: OnlineDownloadStatus? = null,
     downloadProgress: Float? = null,
     onDownloadAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     positionFlow: kotlinx.coroutines.flow.StateFlow<Long>? = null,
     durationFlow: kotlinx.coroutines.flow.StateFlow<Long>? = null,
-    lyrics: com.example.laya.domain.model.Lyrics? = null
+    lyrics: com.example.laya.domain.model.Lyrics? = null,
+    sharedArtworkModifier: Modifier = Modifier
 ) {
     if (song == null) return
-    val accent = harmonyAccent(song?.isOnline == true)
-    val reducedMotion = LocalReducedMotion.current
+    val positionState = positionFlow?.collectAsState()
+    val accent = playerAccent
+    val reducedMotion = LocalReducedMotion.current || appearance.effectsDisabled || !appearance.animatedArtwork
     val view = LocalView.current
     val tick: () -> Unit = { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
 
-    val ambient = if (song.isOnline && artworkTintEnabled) playerArtworkSurface(song.artworkUri) else Color.Transparent
-    var showArtistDialog by remember { mutableStateOf(false) }
-    val parsedArtists = remember(song.artist, song.title) {
-        ArtistCreditParser.parse(song.artist, song.title)
-    }
 
+    var showArtistDialog by remember(song.stableSongKey) { mutableStateOf(false) }
+    var credits by remember(song.stableSongKey) { mutableStateOf(parsedArtistCredits(song)) }
+    var selectedCredit by remember(song.stableSongKey) { mutableStateOf<ArtistCredit?>(null) }
+    var artistError by remember(song.stableSongKey) { mutableStateOf(false) }
+    LaunchedEffect(song.stableSongKey, showArtistDialog) {
+        if (showArtistDialog) credits = loadArtistCredits(song)
+    }
+    LaunchedEffect(song.stableSongKey, selectedCredit) {
+        val selected = selectedCredit ?: return@LaunchedEffect
+        if (onOpenArtistCredit(song, selected)) showArtistDialog = false else artistError = true
+        selectedCredit = null
+    }
     if (showArtistDialog) {
         AlertDialog(
-            onDismissRequest = { showArtistDialog = false },
-            title = {
-                Text(
-                    text = "Artists in this track",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-            },
+            onDismissRequest = { selectedCredit = null; showArtistDialog = false },
+            title = { Text("Artists in this track", fontWeight = FontWeight.Bold) },
             text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    parsedArtists.forEach { artist ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    showArtistDialog = false
-                                    onGoToArtist(artist.key)
-                                }
-                                .padding(vertical = 12.dp, horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Person,
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = artist.name,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = if (artist.isPrimary) "Primary Artist" else "Featured Artist",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    credits.forEach { artist ->
+                        Row(Modifier.fillMaxWidth().clickable(enabled = selectedCredit == null) {
+                            artistError = false
+                            selectedCredit = artist
+                        }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (artist.artwork != null) ArtworkImage(artist.artwork, size = 44.dp, shape = CircleShape)
+                            else Box(Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(artist.name, fontWeight = FontWeight.SemiBold)
+                                artist.role?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            }
+                            if (selectedCredit == artist) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            else Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Open profile", tint = PlayerColors.inactive)
                         }
                     }
+                    if (artistError) Text("Couldn't identify this artist. Try again later.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showArtistDialog = false }) {
-                    Text("Close")
-                }
-            }
+            confirmButton = { TextButton(onClick = { selectedCredit = null; showArtistDialog = false }) { Text("Close") } }
         )
     }
 
     BoxWithConstraints(
-        modifier = modifier.fillMaxSize().background(ambient),
+        modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
         val compact = maxHeight < 450.dp || LocalDensity.current.fontScale >= 1.3f
@@ -217,6 +209,8 @@ fun PlayerPage(
                         ArtworkImage(
                             artworkUri = song.artworkUri,
                             size = artSize,
+                            playerArtwork = true,
+                            modifier = sharedArtworkModifier.shadow(5.dp, RoundedCornerShape(24.dp)),
                             shape = RoundedCornerShape(24.dp)
                         )
                     }
@@ -225,8 +219,9 @@ fun PlayerPage(
                         VinylRecord(
                             song = song,
                             size = artSize,
-                            isPlaying = isPlaying,
-                            reducedMotion = reducedMotion
+                            isPlaying = isPlaying && pageVisible,
+                            reducedMotion = reducedMotion,
+                            sharedArtworkModifier = sharedArtworkModifier
                         )
                     }
 
@@ -234,6 +229,8 @@ fun PlayerPage(
                         ArtworkImage(
                             artworkUri = song.artworkUri,
                             size = artSize * 0.7f,
+                            modifier = sharedArtworkModifier,
+                            playerArtwork = true,
                             shape = RoundedCornerShape(16.dp)
                         )
                     }
@@ -262,7 +259,7 @@ fun PlayerPage(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${song.artist} \u2022 ${song.album}",
+                        text = listOf(song.artist, song.album.takeUnless { it.equals(song.title, true) }.orEmpty()).filter { it.isNotBlank() }.distinctBy { it.lowercase() }.joinToString(" \u2022 "),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -271,11 +268,8 @@ fun PlayerPage(
                             .heightIn(min = 24.dp)
                             .clickable(enabled = song.artist.isNotBlank()) {
                                 tick()
-                                if (parsedArtists.size == 1) {
-                                    onGoToArtist(parsedArtists[0].key)
-                                } else {
-                                    showArtistDialog = true
-                                }
+                                artistError = false
+                                showArtistDialog = true
                             }
                     )
                 }
@@ -320,8 +314,12 @@ fun PlayerPage(
                 durationMs = durationMs,
                 onSeekTo = onSeekTo,
                 accent = accent,
+                appearance = appearance,
+                trackKey = remember(song) { song.stableSongKey },
+                playing = isPlaying && pageVisible,
+                local = !song.isOnline || downloadStatus == OnlineDownloadStatus.COMPLETED,
                 bufferedPosition = bufferedPosition.takeIf { song.isOnline },
-                positionFlow = positionFlow,
+                positionState = positionState,
                 durationFlow = durationFlow
             )
 
@@ -342,7 +340,7 @@ fun PlayerPage(
                     Icon(
                         imageVector = Icons.Default.Shuffle,
                         contentDescription = "Shuffle",
-                        tint = if (isShuffle) accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        tint = if (isShuffle) accent else PlayerColors.inactive
                     )
                 }
 
@@ -407,7 +405,7 @@ fun PlayerPage(
                     Icon(
                         imageVector = if (repeatMode == LayaRepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
                         contentDescription = "Repeat",
-                        tint = if (repeatMode != LayaRepeatMode.OFF) accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        tint = if (repeatMode != LayaRepeatMode.OFF) accent else PlayerColors.inactive
                     )
                 }
             }
@@ -419,42 +417,41 @@ fun PlayerPage(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                        .clickable {
-                            tick()
-                            onLyricsPreviewClick()
+                if (lyrics?.isSynced == true && lyrics.lines.any { it.text.isNotBlank() }) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .clickable {
+                                tick()
+                                onLyricsPreviewClick()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val liveLyricsLine by remember(lyrics, positionState, miniLyricsText) {
+                            androidx.compose.runtime.derivedStateOf {
+                                if (lyrics == null || positionState == null) miniLyricsText else {
+                                    val index = com.example.laya.playback.player.findActiveLyricIndex(lyrics.lines, positionState.value + lyrics.offsetMs)
+                                    lyrics.lines.getOrNull(index)?.text
+                                }
+                            }
                         }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val liveLyricsLine = if (lyrics != null && positionFlow != null) {
-                        val livePosMs by positionFlow.collectAsState()
-                        remember(lyrics, livePosMs) {
-                            val idx = com.example.laya.ui.lyrics.findActiveLyricIndex(
-                                lyrics.lines,
-                                livePosMs + lyrics.offsetMs
-                            )
-                            if (idx >= 0) lyrics.lines[idx].text else null
-                        }
-                    } else {
-                        miniLyricsText
+                        Text(
+                            text = liveLyricsLine.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (liveLyricsLine != null) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
                     }
-                    Text(
-                        text = liveLyricsLine ?: "Tap to view lyrics",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (liveLyricsLine != null) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-                }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                } else Spacer(Modifier.weight(1f))
 
                 IconButton(
                     onClick = {
@@ -485,11 +482,8 @@ private fun VinylRecord(
     song: Song,
     size: Dp,
     isPlaying: Boolean,
-    isBuffering: Boolean = false,
-    onlineBitrate: Int? = null,
-    artworkTintEnabled: Boolean = true,
-    bufferedPosition: kotlinx.coroutines.flow.StateFlow<Long>? = null,
-    reducedMotion: Boolean
+    reducedMotion: Boolean,
+    sharedArtworkModifier: Modifier = Modifier
 ) {
     val angle = remember { Animatable(0f) }
 
@@ -518,6 +512,8 @@ private fun VinylRecord(
         ArtworkImage(
             artworkUri = song.artworkUri,
             size = size * 0.38f,
+            modifier = sharedArtworkModifier,
+            playerArtwork = true,
             shape = CircleShape
         )
         Box(
@@ -539,28 +535,33 @@ private fun VinylRecord(
  *  - While dragging, the thumb follows the finger and the label shows the target time; the seek
  *    happens on release, and the thumb is held at the target briefly so it does not jump back.
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun PlayerSeekBar(
+internal fun PlayerSeekBar(
+    appearance: com.example.laya.data.local.preferences.AppPreferences,
+    trackKey: String,
+    playing: Boolean,
+    local: Boolean,
     currentPositionMs: Long,
     durationMs: Long,
     onSeekTo: (Long) -> Unit,
     accent: Color,
     modifier: Modifier = Modifier,
     bufferedPosition: kotlinx.coroutines.flow.StateFlow<Long>? = null,
-    positionFlow: kotlinx.coroutines.flow.StateFlow<Long>? = null,
+    positionState: androidx.compose.runtime.State<Long>? = null,
     durationFlow: kotlinx.coroutines.flow.StateFlow<Long>? = null
 ) {
-    val activePosMs = if (positionFlow != null) positionFlow.collectAsState().value else currentPositionMs
+    val activePosMs = positionState?.value ?: currentPositionMs
     val activeDurMs = if (durationFlow != null) durationFlow.collectAsState().value else durationMs
     val safeDuration = activeDurMs.coerceAtLeast(0L)
     val safePosition = if (safeDuration > 0L) activePosMs.coerceIn(0L, safeDuration) else 0L
     val playedFraction =
         if (safeDuration > 0L) safePosition.toFloat() / safeDuration.toFloat() else 0f
 
-    var dragFraction by remember { mutableFloatStateOf(-1f) }
-    var pendingFraction by remember { mutableFloatStateOf(-1f) }
+    var dragFraction by remember(trackKey) { mutableFloatStateOf(-1f) }
+    var pendingFraction by remember(trackKey) { mutableFloatStateOf(-1f) }
 
-    LaunchedEffect(pendingFraction) {
+    LaunchedEffect(trackKey, pendingFraction) {
         if (pendingFraction >= 0f) {
             delay(700)
             pendingFraction = -1f
@@ -576,7 +577,12 @@ private fun PlayerSeekBar(
     val shownPositionMs =
         if (safeDuration > 0L) (shownFraction * safeDuration).toLong() else 0L
 
-    val inactiveTrack = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+    val buffered = bufferedPosition?.collectAsState()?.value ?: 0L
+    val available = when {
+        safeDuration <= 0 -> 0f
+        local -> 1f
+        else -> (buffered.toFloat() / safeDuration).coerceIn(0f, 1f)
+    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Slider(
@@ -590,26 +596,22 @@ private fun PlayerSeekBar(
                 dragFraction = -1f
             },
             enabled = safeDuration > 0L,
-            colors = SliderDefaults.colors(
-                thumbColor = accent,
-                activeTrackColor = accent,
-                inactiveTrackColor = inactiveTrack,
-                disabledThumbColor = accent.copy(alpha = 0.38f),
-                disabledActiveTrackColor = accent.copy(alpha = 0.38f),
-                disabledInactiveTrackColor = inactiveTrack
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        if (bufferedPosition != null) {
-            val buffered by bufferedPosition.collectAsState()
-            if (safeDuration > 0) {
-                androidx.compose.material3.LinearProgressIndicator(
-                    progress = { (buffered.toFloat() / safeDuration).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(2.dp)
+            thumb = {
+                Box(
+                    Modifier
+                        .size(16.dp)
+                        .background(
+                            if (appearance.seekHandle) accent else Color.Transparent,
+                            CircleShape
+                        )
                 )
-            }
-        }
+            },
+            track = {
+                ProgressTrack(appearance.progressStyle, shownFraction, available, accent, appearance.progressThickness,
+                    playing && appearance.waveMotion && !appearance.effectsDisabled && !LocalReducedMotion.current)
+            },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        )
         // 10dp lines the labels up with the ends of the slider track (half the thumb width).
         Row(
             modifier = Modifier
@@ -623,7 +625,7 @@ private fun PlayerSeekBar(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = if (bufferedPosition != null) "-${formatPlaybackTime(safeDuration - shownPositionMs)}" else formatPlaybackTime(safeDuration),
+                text = if (appearance.remainingTime) "-${formatPlaybackTime(safeDuration - shownPositionMs)}" else formatPlaybackTime(safeDuration),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -640,5 +642,83 @@ private fun formatPlaybackTime(ms: Long): String {
         String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
     } else {
         String.format(Locale.US, "%d:%02d", minutes, seconds)
+    }
+}
+
+internal fun progressWaveOffset(x: Float, playedEnd: Float, amplitude: Float, wavelength: Float, phase: Float): Float {
+    if (playedEnd <= 0 || wavelength <= 0) return 0f
+    val taper = minOf(x, playedEnd - x).coerceAtLeast(0f) / (wavelength * .5f)
+    val envelope = taper.coerceIn(0f, 1f)
+    return amplitude * envelope * envelope * (3f - 2f * envelope) *
+        kotlin.math.sin(x / wavelength * 6.283185f + phase)
+}
+
+@Composable
+internal fun ProgressTrack(style: String, played: Float, available: Float, accent: Color, thickness: Int, animateWave: Boolean) {
+    val phase = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val path = remember { androidx.compose.ui.graphics.Path() }
+    LaunchedEffect(style, animateWave) {
+        if (style == "Wave" && animateWave) {
+            var previousFrame = androidx.compose.runtime.withFrameNanos { it }
+            while (true) {
+                val frame = androidx.compose.runtime.withFrameNanos { it }
+                phase.floatValue = (phase.floatValue + (frame - previousFrame) / 1_700_000_000f * 6.283185f) % 6.283185f
+                previousFrame = frame
+            }
+        }
+    }
+    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(22.dp)) {
+        val safePlayed = played.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0f
+        val safeAvailable = (available.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0f).coerceAtLeast(safePlayed)
+        val height = thickness.coerceIn(2, 10).dp.toPx() * when (style) {
+            "Minimal" -> .5f
+            "Capsule" -> 1.6f
+            else -> 1f
+        }
+        val middle = size.height / 2
+        val neutral = Color.White.copy(alpha = .18f)
+        val buffered = accent.copy(alpha = .35f)
+        val width = size.width
+        if (width <= 0f) return@Canvas
+        fun segment(start: Float, end: Float, color: Color) {
+            if (end <= start) return
+            drawRoundRect(color, androidx.compose.ui.geometry.Offset(start, middle - height/2),
+                androidx.compose.ui.geometry.Size(end-start, height), androidx.compose.ui.geometry.CornerRadius(height/2))
+        }
+        if (style == "Segmented") {
+            val step = 8.dp.toPx()
+            var x = 0f
+            while (x < width) {
+                val end = (x + step * .76f).coerceAtMost(width)
+                segment(x, end, neutral)
+                segment(x, minOf(end, width * safeAvailable), buffered)
+                segment(x, minOf(end, width * safePlayed), accent)
+                x += step
+            }
+        } else if (style == "Wave") {
+            val end = width * safePlayed
+            val bufferEnd = width * safeAvailable
+            segment(bufferEnd, width, neutral)
+            segment(end, bufferEnd, buffered)
+            if (end > 0) {
+                val wavelength = 22.dp.toPx()
+                val amplitude = 2.5.dp.toPx()
+                val angle = phase.floatValue
+                path.reset()
+                path.moveTo(0f, middle)
+                var x = 0f
+                while (x < end) {
+                    x = minOf(x + 1.5.dp.toPx(), end)
+                    path.lineTo(x, middle + progressWaveOffset(x, end, amplitude, wavelength, angle))
+                }
+                drawPath(path, accent, style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = height, cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            }
+        } else {
+            segment(0f, width, neutral)
+            segment(0f, width * safeAvailable, buffered)
+            segment(0f, width * safePlayed, accent)
+        }
     }
 }

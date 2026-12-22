@@ -59,15 +59,16 @@ object ResonanceFeatureSpace {
     fun buildUserTasteVector(
         events: List<ResonanceEventEntity>,
         trackVectors: Map<String, FloatArray>,
-        nowMs: Long
+        nowMs: Long,
+        historicalWeights: Map<String, Float> = emptyMap()
     ): FloatArray? {
-        if (events.isEmpty()) return null
         val acc = FloatArray(DIMENSION)
-        val perTrackWeight = HashMap<String, Float>()
+        val perTrackWeight = HashMap(historicalWeights.mapValues { it.value.coerceIn(-10f, 12f) })
         for (event in events) {
             if (event.outcome in setOf(PlaybackOutcome.FAILURE.name, PlaybackOutcome.INTERRUPTED.name, PlaybackOutcome.PAUSED.name)) continue
             val ageDays = ((nowMs - event.timestampMs).coerceAtLeast(0L) / 86_400_000.0).toFloat()
-            val decay = exp(-ageDays / 30f)
+            val decay = .50f * exp(-ageDays / 7f) + .30f * exp(-ageDays / 90f) +
+                .20f * exp(-ageDays / 730f)
             val signal = event.reward + (event.activePlaybackMs / 60_000f).coerceAtMost(3f) * 0.4f
             if (signal == 0f) continue
             val w = signal * decay

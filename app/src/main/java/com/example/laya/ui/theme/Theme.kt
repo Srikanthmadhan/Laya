@@ -84,10 +84,6 @@ fun LayaTheme(
         LocalAccentColor provides config.accentColor.color,
         LocalReducedMotion provides config.reducedMotion
     ) {
-        MaterialTheme(
-            colorScheme = colorScheme,
-            typography = LayaTypography,
-            content = content
-        )
+        MaterialTheme(colorScheme = colorScheme, typography = LayaTypography, content = content)
     }
 }

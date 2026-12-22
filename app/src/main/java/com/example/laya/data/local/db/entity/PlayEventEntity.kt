@@ -22,7 +22,8 @@ data class PlayEventEntity(
     val durationMs: Long,
     val isCompleted: Boolean,
     val isSkipped: Boolean,
-    val isOnline: Boolean
+    val isOnline: Boolean,
+    val listeningIntervals: String? = null
 )
 
 @Entity(tableName = "song_bookmarks")

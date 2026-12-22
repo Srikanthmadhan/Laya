@@ -239,6 +239,41 @@ class LayaMusicRepository @Inject constructor(
         (results to (records.size == 20 && (total == null || page * 20 < total))).also { artistSearches.put(key, it) }
     }
 
+    internal fun cachedArtist(artistId: String): LayaArtist? = artistCatalogue.cachedArtist(artistId)
+
+    internal suspend fun artistCredits(song: Song): List<ArtistCredit> {
+        val fallback = parsedArtistCredits(song)
+        if (!song.isOnline) return fallback
+        val id = song.stableSongKey.takeIf { it.startsWith(LayaOnlineTrack.KEY_PREFIX) }
+            ?.removePrefix(LayaOnlineTrack.KEY_PREFIX) ?: return fallback
+        val credits = capture(Event.SEARCH) { OnlineArtistCatalogue.extractArtistCredits(detailSong(details(id), id)) }
+            .getOrNull().orEmpty()
+        return credits.ifEmpty {
+            if (fallback.size == 1 && song.catalogueArtistId?.let(OnlineArtistCatalogue::isValidProviderId) == true) {
+                fallback.map { it.copy(id = song.catalogueArtistId) }
+            } else fallback
+        }
+    }
+
+    internal suspend fun resolveArtistId(name: String, seedTrackKey: String?): String? {
+        if (name.isBlank()) return null
+        val trackId = seedTrackKey?.takeIf { it.startsWith(LayaOnlineTrack.KEY_PREFIX) }?.removePrefix(LayaOnlineTrack.KEY_PREFIX)
+        val credits = trackId?.let { id ->
+            capture(Event.SEARCH) { OnlineArtistCatalogue.extractArtistCredits(detailSong(details(id), id)) }.getOrNull()
+        }.orEmpty()
+        val ids = credits.filter { artistCreditName(it.name) == artistCreditName(name) }.mapNotNull { it.id }.distinct()
+        if (ids.size == 1) return ids.single()
+        if (ids.size > 1) return null
+        val candidates = mutableListOf<LayaArtist>()
+        for (page in 1..3) {
+            val (hits, more) = searchArtists(name, page).getOrNull() ?: return null
+            candidates += hits
+            if (!more) return uniqueArtistMatch(name, candidates)?.id
+            if (candidates.filter { artistCreditName(it.name) == artistCreditName(name) }.distinctBy { it.id }.size > 1) return null
+        }
+        return null
+    }
+
     internal suspend fun artistProfile(
         artistId: String?,
         artistName: String? = null,
@@ -246,21 +281,7 @@ class LayaMusicRepository @Inject constructor(
         sort: ArtistSongSort = ArtistSongSort.POPULARITY
     ): Result<LayaArtistProfile> = capture(Event.SEARCH) {
         val resolvedId = artistId?.takeIf(OnlineArtistCatalogue::isValidProviderId)
-            ?: seedTrackKey?.takeIf { it.startsWith(LayaOnlineTrack.KEY_PREFIX) }?.removePrefix(LayaOnlineTrack.KEY_PREFIX)?.let { trackId ->
-                val detailObj = detailSong(details(trackId), trackId)
-                val artistMap = detailObj.obj("more_info")?.obj("artistMap")
-                val targetName = artistName?.trim().orEmpty()
-                val candidates = listOf("primary_artists", "featured_artists", "artists")
-                    .flatMap { (artistMap?.get(it) as? JsonArray).orEmpty() }
-                    .filterIsInstance<JsonObject>()
-                candidates.firstOrNull { targetName.isNotEmpty() && html(it.text("name")).equals(targetName, ignoreCase = true) }
-                    ?.text("id")?.takeIf(OnlineArtistCatalogue::isValidProviderId)
-                    ?: OnlineArtistCatalogue.extractPrimaryArtistRef(detailObj)?.first
-            }
-            ?: artistName?.trim()?.takeIf(String::isNotBlank)?.let { name ->
-                val hits = searchArtists(name, 1).getOrNull()?.first.orEmpty()
-                (hits.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: hits.firstOrNull())?.id
-            }
+            ?: resolveArtistId(artistName.orEmpty(), seedTrackKey)
             ?: throw StreamingConnectionException(ConnectionIssue.RESPONSE)
         artistCatalogue.getOrFetch(resolvedId, sort) { id, page, songCount, albumCount, order ->
             upstream(

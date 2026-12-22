@@ -3,6 +3,7 @@ package com.example.laya.ui.common
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -43,16 +44,25 @@ fun TrackRow(
     index: Int? = null,
     hasLyrics: Boolean = false,
     detail: String = "",
-    trailingAction: (@Composable () -> Unit)? = null
+    trailingAction: (@Composable () -> Unit)? = null,
+    highlighted: Boolean = false
 ) {
     val accent = LocalAccentColor.current
     val view = LocalView.current
     val isEnabled = song.isAvailable
+    val swipeAction = LocalSongSwipeAction.current
     val effectiveDetail = if (isEnabled) detail else listOf("Unavailable", detail).filter(String::isNotBlank).joinToString(" \u00B7 ")
 
-    Row(
+    SwipeActionRow(
+        enabled = isEnabled && swipeAction != null,
+        onRight = swipeAction?.let { action -> { action(song, true) } },
+        onLeft = swipeAction?.let { action -> { action(song, false) } },
         modifier = modifier
+    ) {
+    Row(
+        modifier = Modifier
             .fillMaxWidth()
+            .background(if (highlighted) accent.copy(alpha = .12f) else androidx.compose.ui.graphics.Color.Transparent)
             .alpha(if (isEnabled) 1f else 0.45f)
             .combinedClickable(
                 enabled = isEnabled,
@@ -103,7 +113,7 @@ fun TrackRow(
             Text(
                 text = song.title,
                 style = MaterialTheme.typography.titleMedium,
-                color = if (isCurrentSong) accent else MaterialTheme.colorScheme.onSurface,
+                color = if (isCurrentSong || highlighted) accent else MaterialTheme.colorScheme.onSurface,
                 fontWeight = if (isCurrentSong) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -160,5 +170,6 @@ fun TrackRow(
                 )
             }
         }
+    }
     }
 }

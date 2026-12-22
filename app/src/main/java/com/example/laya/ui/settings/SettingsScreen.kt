@@ -1,6 +1,20 @@
 package com.example.laya.ui.settings
 
 import android.net.Uri
+import android.content.Intent
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Settings
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Info
@@ -80,6 +95,62 @@ import com.example.laya.ui.theme.LocalAccentColor
 import com.example.laya.ui.theme.ThemeMode
 import kotlin.math.roundToInt
 
+private enum class SettingsCategory(val title: String, val description: String, val icon: ImageVector) {
+    APPEARANCE("Appearance", "Theme, colors and motion", Icons.Default.Settings),
+    PLAYER("Player", "Layouts, artwork and progress", Icons.Default.MusicNote),
+    LYRICS("Lyrics", "Focus, Classic and lyric sources", Icons.Default.LibraryMusic),
+    AUDIO("Audio & Playback", "Sound Studio, gapless and sleep timer", Icons.Default.Tune),
+    STREAMING("Streaming & Downloads", "Network quality and downloads", Icons.Default.Download),
+    LIBRARY("Library & Playlists", "Scanning, track filters and playlists", Icons.Default.LibraryMusic),
+    RESONANCE("Resonance", "Autoplay and personalized recommendations", Icons.Default.Tune),
+    NOTIFICATIONS("Notifications & Widgets", "Android notification controls", Icons.Default.Settings),
+    INSIGHTS("Insights & Recap", "Listening history and analytics", Icons.Default.BarChart),
+    DATA("Data & Storage", "Portable backup and restore", Icons.Default.History),
+    ABOUT("About Laya", "Version, diagnostics and credits", Icons.Default.Info)
+}
+
+private data class SettingsSearchEntry(val category: SettingsCategory, val title: String, val description: String = "")
+
+private val settingsSearchEntries = listOf(
+        SettingsSearchEntry(SettingsCategory.APPEARANCE, "Theme", "Dark, light and system"),
+        SettingsSearchEntry(SettingsCategory.APPEARANCE, "Accent Color", "Interface colors"),
+        SettingsSearchEntry(SettingsCategory.APPEARANCE, "Reduced Motion", "Animations, rotation and blur"),
+        SettingsSearchEntry(SettingsCategory.APPEARANCE, "Background", "Static artwork gradient, solid color and AMOLED"),
+        SettingsSearchEntry(SettingsCategory.APPEARANCE, "Disable visual effects", "Artwork and player effects"),
+        SettingsSearchEntry(SettingsCategory.PLAYER, "Player Layout", "Classic and vinyl"),
+        SettingsSearchEntry(SettingsCategory.PLAYER, "Animate vinyl artwork", "Rotation during playback"),
+        SettingsSearchEntry(SettingsCategory.PLAYER, "Progress style", "Minimal, capsule, classic, wave, segmented"),
+        SettingsSearchEntry(SettingsCategory.PLAYER, "Track thickness", "Progress bar width"),
+        SettingsSearchEntry(SettingsCategory.PLAYER, "Show seek handle", "Scrubbing control"),
+        SettingsSearchEntry(SettingsCategory.PLAYER, "Show remaining time", "Player time labels"),
+        SettingsSearchEntry(SettingsCategory.PLAYER, "Animate wave", "Progress motion"),
+        SettingsSearchEntry(SettingsCategory.PLAYER, "Swipe on Artwork to Skip", "Player gesture"),
+        SettingsSearchEntry(SettingsCategory.PLAYER, "Double Tap to Like", "Favorites gesture"),
+        SettingsSearchEntry(SettingsCategory.PLAYER, "Reset appearance", "Player appearance defaults"),
+        SettingsSearchEntry(SettingsCategory.LYRICS, "Focus Appearance", "Classic, opacity, blur, active scaling and text size"),
+        SettingsSearchEntry(SettingsCategory.LYRICS, "Auto-fetch Synced Lyrics (LRCLIB)", "Automatically find time-synced lyrics"),
+        SettingsSearchEntry(SettingsCategory.LYRICS, "Clear Cached Remote Lyrics", "Remote lyric storage"),
+        SettingsSearchEntry(SettingsCategory.AUDIO, "Sound Studio", "Equalizer, DSP, spatial, compressor, limiter, bass"),
+        SettingsSearchEntry(SettingsCategory.AUDIO, "Gapless Playback", "Continuous audio"),
+        SettingsSearchEntry(SettingsCategory.AUDIO, "Sleep Timer", "Minutes or end of song or queue"),
+        SettingsSearchEntry(SettingsCategory.STREAMING, "Streaming quality", "Wi-Fi, mobile data and bitrate"),
+        SettingsSearchEntry(SettingsCategory.STREAMING, "Wi-Fi only downloads", "Defer downloads on mobile data"),
+        SettingsSearchEntry(SettingsCategory.LIBRARY, "Swipe actions in song lists", "Play Next and Add to Queue"),
+        SettingsSearchEntry(SettingsCategory.LIBRARY, "Minimum Track Duration", "Exclude short clips during scan"),
+        SettingsSearchEntry(SettingsCategory.LIBRARY, "Open library", "Scan local music and browse folders"),
+        SettingsSearchEntry(SettingsCategory.LIBRARY, "Online playlists", "Manage playlists, Spotify migration"),
+        SettingsSearchEntry(SettingsCategory.RESONANCE, "Online autoplay", "Continue at queue end"),
+        SettingsSearchEntry(SettingsCategory.RESONANCE, "Personalized Recommendations", "Discovery intensity and Reset personalization"),
+        SettingsSearchEntry(SettingsCategory.NOTIFICATIONS, "Notification settings", "Media notification and lockscreen OS controls"),
+        SettingsSearchEntry(SettingsCategory.INSIGHTS, "Clear Listening History", "Remove recorded analytics"),
+        SettingsSearchEntry(SettingsCategory.INSIGHTS, "Open Unified Insights", "Calendar, analytics exports and Rewind"),
+        SettingsSearchEntry(SettingsCategory.DATA, "Backup & Restore", "Export Backup, Import Backup, JSON, playlists, favorites and lyrics"),
+        SettingsSearchEntry(SettingsCategory.ABOUT, "Software Update", "GitHub release, Check for Updates, download and install"),
+        SettingsSearchEntry(SettingsCategory.ABOUT, "Diagnostics", "Playback route, format, logs, Export Diagnostics and GitHub Repository"),
+        SettingsSearchEntry(SettingsCategory.ABOUT, "Icon Audit & Verification", "Inspect app icons"),
+        SettingsSearchEntry(SettingsCategory.ABOUT, "About Laya", "Version and architecture")
+    )
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -87,7 +158,10 @@ fun SettingsScreen(
     onOpenSoundStudio: () -> Unit,
     onNavigateIconAudit: (() -> Unit)? = null,
     viewModel: SettingsViewModel = hiltViewModel(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenInsights: (() -> Unit)? = null,
+    onOpenLibrary: (() -> Unit)? = null,
+    onOpenOnlinePlaylists: (() -> Unit)? = null
 ) {
     val prefs by viewModel.preferences.collectAsState()
     val onlineAutoplay by viewModel.onlineAutoplay.collectAsState()
@@ -105,18 +179,31 @@ fun SettingsScreen(
     val confirmedBitrates by viewModel.confirmedBitrates.collectAsState()
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
+    var selectedSetting by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmResetPersonalization by remember { mutableStateOf(false) }
     var confirmClearHistory by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    var showLyricsAppearance by rememberSaveable { mutableStateOf(false) }
 
     val accent = LocalAccentColor.current
     val view = LocalView.current
     val uriHandler = LocalUriHandler.current
 
-    fun matchesCategory(vararg terms: String): Boolean {
-        val q = searchQuery.trim()
-        if (q.isEmpty()) return true
-        return terms.any { it.contains(q, ignoreCase = true) }
+    val context = LocalContext.current
+    val appVersion = remember(context) { com.example.laya.installedAppVersion(context) }
+    fun back() {
+        if (category != null) { category = null; selectedSetting = null }
+        else onBackClick()
+    }
+    BackHandler(enabled = category != null && !showLyricsAppearance) { back() }
+    fun LazyListScope.setting(title: String, content: @Composable LazyItemScope.() -> Unit) {
+        if (selectedSetting == null || selectedSetting == title) item(key = title, content = content)
+    }
+    fun openCategory(next: SettingsCategory, setting: String? = null) {
+        category = next
+        selectedSetting = setting
+        if (setting == "Focus Appearance") showLyricsAppearance = true
     }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
@@ -137,6 +224,22 @@ fun SettingsScreen(
         uri?.let { viewModel.exportDiagnostics(it) }
     }
 
+    if (showLyricsAppearance) {
+        LyricsAppearanceScreen(
+            preferences = prefs,
+            onModeChange = viewModel::setProgressiveLyrics,
+            onBlurChange = viewModel::setDepthBlur,
+            onScaleChange = viewModel::setActiveScaling,
+            onSizeChange = viewModel::setLyricSize,
+            onOpacityChange = viewModel::setFocusOpacity,
+            onPositionBlurChange = viewModel::setFocusBlur,
+            onResetFocus = viewModel::resetFocusAppearance,
+            onBack = { showLyricsAppearance = false },
+            modifier = modifier
+        )
+        return
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -146,15 +249,15 @@ fun SettingsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBackClick) {
+            IconButton(onClick = { back() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Settings",
+                text = category?.title ?: "Settings",
                 style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
                 fontWeight = FontWeight.Bold
             )
@@ -164,7 +267,7 @@ fun SettingsScreen(
             }
         }
 
-        OutlinedTextField(
+        if (category == null) OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
             placeholder = { Text("Search settings, Sound Studio, lyrics, downloads...") },
@@ -184,129 +287,48 @@ fun SettingsScreen(
                 .testTag("settings-search")
         )
 
+        if (category != null && selectedSetting != null) {
+            TextButton(onClick = { selectedSetting = null }, modifier = Modifier.padding(horizontal = 20.dp)) {
+                Text("Show all in ${category?.title}")
+            }
+        }
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 40.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (category == null) {
+                val query = searchQuery.trim()
+                if (query.isEmpty()) {
+                    items(SettingsCategory.entries, key = { it.name }) { entry ->
+                        SettingsCategoryRow(entry.title, entry.description, entry.icon) { openCategory(entry) }
+                    }
+                } else {
+                    val categories = SettingsCategory.entries.filter {
+                        "${it.title} ${it.description}".contains(query, ignoreCase = true)
+                    }
+                    val results = settingsSearchEntries.filter { entry ->
+                        "${entry.title} ${entry.description}".contains(query, ignoreCase = true) &&
+                            (entry.title != "Wi-Fi only downloads" || prefs.homeSource == HomeSource.ONLINE) &&
+                            (entry.title != "Animate wave" || (prefs.progressStyle == "Wave" && !prefs.effectsDisabled)) &&
+                            (entry.title != "Animate vinyl artwork" || !prefs.effectsDisabled) &&
+                            (entry.title != "Icon Audit & Verification" || onNavigateIconAudit != null)
+                    }
+                    items(categories, key = { "category:${it.name}" }) { entry ->
+                        SettingsCategoryRow(entry.title, entry.description, entry.icon) { openCategory(entry) }
+                    }
+                    items(results, key = { "setting:${it.title}" }) { entry ->
+                        SettingsCategoryRow(entry.title, entry.category.title + "  /  " + entry.description, entry.category.icon) {
+                            openCategory(entry.category, entry.title)
+                        }
+                    }
+                    if (categories.isEmpty() && results.isEmpty()) item { Text("No matching settings") }
+                }
+            }
+
             // 3. Sound Studio (pinned at top so it is immediately reachable)
-            if (matchesCategory("Sound Studio", "Equalizer", "EQ", "DSP", "Spatial", "Compressor", "Limiter", "Bass", "Audio")) {
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "Output Route: ${soundStudioState.capabilities.activeRoute.label} (${soundStudioState.capabilities.deviceName})",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Chain: ${soundStudioState.chainSummary}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Button(
-                                onClick = onOpenSoundStudio,
-                                modifier = Modifier.testTag("settings-open-sound-studio")
-                            ) {
-                                Text("Sound Studio")
-                            }
-                        }
-                    }
-                }
-                item { HorizontalDivider() }
-            }
-
-            // 1. Appearance
-            if (matchesCategory("Appearance", "Theme", "Accent", "Motion", "Dark", "Light", "Animated", "Artwork")) {
-                item { SectionHeader("Appearance") }
-                item {
-                    Text("Theme", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ThemeMode.entries.forEach { mode ->
-                            val selected = prefs.themeMode == mode
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    viewModel.setThemeMode(mode)
-                                },
-                                label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = accent,
-                                    selectedLabelColor = if (accent == AccentColor.MINIMAL_WHITE.color) Color.Black else Color.White
-                                )
-                            )
-                        }
-                    }
-                }
-                item {
-                    Text("Accent Color", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(AccentColor.entries, key = { it.name }) { item ->
-                            val isSelected = prefs.accentColor == item
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(item.color)
-                                    .border(
-                                        width = if (isSelected) 3.dp else 0.dp,
-                                        color = if (isSelected) Color.White else Color.Transparent,
-                                        shape = CircleShape
-                                    )
-                                    .clickable {
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        viewModel.setAccentColor(item)
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = null,
-                                        tint = if (item == AccentColor.MINIMAL_WHITE) Color.Black else Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                item {
-                    SettingsSwitchRow(
-                        title = "Reduced Motion",
-                        subtitle = "Disables non-essential animations, rotation, and blur",
-                        checked = prefs.reducedMotion,
-                        onCheckedChange = { viewModel.setReducedMotion(it) }
-                    )
-                }
-                item {
-                    SettingsSwitchRow(
-                        title = "Animated Artwork",
-                        subtitle = "Subtle vinyl and artwork transitions when Reduced Motion is off",
-                        checked = prefs.animatedArtwork,
-                        onCheckedChange = { viewModel.setAnimatedArtwork(it) }
-                    )
-                }
-                item { HorizontalDivider() }
-            }
-
-            // 2. Playback
-            if (matchesCategory("Playback", "Player Layout", "Swipe", "Double Tap", "Gestures", "Sleep Timer", "Timer", "Gapless")) {
-                item { SectionHeader("Playback") }
-                item {
+            if (category == SettingsCategory.AUDIO) {
+                setting("Gapless Playback") {
                     SettingsSwitchRow(
                         title = "Gapless Playback",
                         subtitle = "Eliminate unnecessary silence between consecutive tracks whenever supported.",
@@ -314,44 +336,7 @@ fun SettingsScreen(
                         onCheckedChange = viewModel::setGaplessPlayback
                     )
                 }
-                item {
-                    Text("Player Layout", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PlayerLayout.entries.forEach { layout ->
-                            val selected = prefs.playerLayout == layout
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    viewModel.setPlayerLayout(layout)
-                                },
-                                label = { Text(layout.name.lowercase().replaceFirstChar { it.uppercase() }) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = accent,
-                                    selectedLabelColor = if (accent == AccentColor.MINIMAL_WHITE.color) Color.Black else Color.White
-                                )
-                            )
-                        }
-                    }
-                }
-                item {
-                    SettingsSwitchRow(
-                        title = "Swipe on Artwork to Skip",
-                        subtitle = "Gesture control on player page",
-                        checked = prefs.gestureArtworkSwipe,
-                        onCheckedChange = { viewModel.setGestureArtworkSwipe(it) }
-                    )
-                }
-                item {
-                    SettingsSwitchRow(
-                        title = "Double Tap to Like",
-                        subtitle = "Quickly add to favorites",
-                        checked = prefs.gestureDoubleTapLike,
-                        onCheckedChange = { viewModel.setGestureDoubleTapLike(it) }
-                    )
-                }
-                item {
+                setting("Sleep Timer") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         SleepTimerStatusTitle(
                             sleepTimerMode = sleepTimerMode,
@@ -391,21 +376,188 @@ fun SettingsScreen(
                         }
                     }
                 }
+                setting("Sound Studio") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Output Route: ${soundStudioState.capabilities.activeRoute.label} (${soundStudioState.capabilities.deviceName})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Chain: ${soundStudioState.chainSummary}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Button(
+                                onClick = onOpenSoundStudio,
+                                modifier = Modifier.testTag("settings-open-sound-studio")
+                            ) {
+                                Text("Sound Studio")
+                            }
+                        }
+                    }
+                }
+                item { HorizontalDivider() }
+            }
+
+            // 1. Appearance
+            if (category == SettingsCategory.APPEARANCE) {
+                item { SectionHeader("Appearance") }
+                setting("Theme") {
+                    Text("Theme", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ThemeMode.entries.forEach { mode ->
+                            val selected = prefs.themeMode == mode
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    viewModel.setThemeMode(mode)
+                                },
+                                label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = accent,
+                                    selectedLabelColor = if (accent == AccentColor.MINIMAL_WHITE.color) Color.Black else Color.White
+                                )
+                            )
+                        }
+                    }
+                }
+                setting("Accent Color") {
+                    Text("Accent Color", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(AccentColor.entries, key = { it.name }) { item ->
+                            val isSelected = prefs.accentColor == item
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(item.color)
+                                    .border(
+                                        width = if (isSelected) 3.dp else 0.dp,
+                                        color = if (isSelected) Color.White else Color.Transparent,
+                                        shape = CircleShape
+                                    )
+                                    .clickable {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        viewModel.setAccentColor(item)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = if (item == AccentColor.MINIMAL_WHITE) Color.Black else Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                setting("Reduced Motion") {
+                    SettingsSwitchRow(
+                        title = "Reduced Motion",
+                        subtitle = "Disables non-essential animations, rotation, and blur",
+                        checked = prefs.reducedMotion,
+                        onCheckedChange = { viewModel.setReducedMotion(it) }
+                    )
+                }
+                setting("Background") { PlayerChoice("Background", prefs.backgroundStyle, listOf("Artwork Gradient", "Solid Artwork Color", "AMOLED Black"), viewModel::setBackgroundStyle) }
+                setting("Disable visual effects") { SettingsSwitchRow(title = "Disable visual effects", subtitle = "", checked = prefs.effectsDisabled, onCheckedChange = viewModel::setEffectsDisabled) }
+                item { HorizontalDivider() }
+            }
+
+            if (category == SettingsCategory.PLAYER) {
+                item { SectionHeader("Player appearance") }
+                if (!prefs.effectsDisabled) setting("Animate vinyl artwork") {
+                    SettingsSwitchRow(
+                        title = "Animate vinyl artwork",
+                        subtitle = "Rotate the vinyl layout during playback",
+                        checked = prefs.animatedArtwork,
+                        onCheckedChange = viewModel::setAnimatedArtwork
+                    )
+                }
+                if (selectedSetting == null || selectedSetting == "Progress style") item { com.example.laya.ui.player.ProgressTrack(prefs.progressStyle, .4f, .72f, accent, prefs.progressThickness, prefs.waveMotion && !prefs.reducedMotion && !prefs.effectsDisabled) }
+                setting("Progress style") { PlayerChoice("Progress style", prefs.progressStyle, listOf("Minimal", "Capsule", "Classic", "Wave", "Segmented"), viewModel::setProgressStyle) }
+                setting("Track thickness") { Column { Text("Track thickness (${prefs.progressThickness} dp)"); Slider(value = prefs.progressThickness.toFloat(), onValueChange = { viewModel.setProgressThickness(it.toInt()) }, valueRange = 2f..10f, steps = 7) } }
+                setting("Show seek handle") { SettingsSwitchRow(title = "Show seek handle", subtitle = "", checked = prefs.seekHandle, onCheckedChange = viewModel::setSeekHandle) }
+                setting("Show remaining time") { SettingsSwitchRow(title = "Show remaining time", subtitle = "", checked = prefs.remainingTime, onCheckedChange = viewModel::setRemainingTime) }
+                if (!prefs.effectsDisabled && prefs.progressStyle == "Wave") setting("Animate wave") { SettingsSwitchRow(title = "Animate wave", subtitle = "", checked = prefs.waveMotion, onCheckedChange = viewModel::setWaveMotion) }
+                setting("Reset appearance") { androidx.compose.material3.TextButton(onClick = {
+                    viewModel.setBackgroundStyle("Artwork Gradient")
+                    viewModel.setEffectsDisabled(false)
+                    viewModel.setProgressStyle("Classic")
+                    viewModel.setProgressThickness(4)
+                    viewModel.setSeekHandle(true)
+                    viewModel.setRemainingTime(false)
+                    viewModel.setWaveMotion(true)
+                    viewModel.setAnimatedArtwork(true)
+                }) { Text("Reset appearance") } }
+                item { HorizontalDivider() }
+            }
+
+            // 2. Playback
+            if (category == SettingsCategory.PLAYER) {
+                item { SectionHeader("Playback") }
+                setting("Player Layout") {
+                    Text("Player Layout", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PlayerLayout.entries.forEach { layout ->
+                            val selected = prefs.playerLayout == layout
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    viewModel.setPlayerLayout(layout)
+                                },
+                                label = { Text(layout.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = accent,
+                                    selectedLabelColor = if (accent == AccentColor.MINIMAL_WHITE.color) Color.Black else Color.White
+                                )
+                            )
+                        }
+                    }
+                }
+                setting("Swipe on Artwork to Skip") {
+                    SettingsSwitchRow(
+                        title = "Swipe on Artwork to Skip",
+                        subtitle = "Gesture control on player page",
+                        checked = prefs.gestureArtworkSwipe,
+                        onCheckedChange = { viewModel.setGestureArtworkSwipe(it) }
+                    )
+                }
+                setting("Double Tap to Like") {
+                    SettingsSwitchRow(
+                        title = "Double Tap to Like",
+                        subtitle = "Quickly add to favorites",
+                        checked = prefs.gestureDoubleTapLike,
+                        onCheckedChange = { viewModel.setGestureDoubleTapLike(it) }
+                    )
+                }
                 item { HorizontalDivider() }
             }
 
             // 4. Streaming
-            if (matchesCategory("Streaming", "Quality", "Bitrate", "Wi-Fi", "Mobile", "Autoplay", "Online")) {
+            if (category == SettingsCategory.STREAMING) {
                 item { SectionHeader("Streaming") }
-                item {
-                    SettingsSwitchRow(
-                        title = "Online autoplay",
-                        subtitle = "Continue with related songs when the queue ends",
-                        checked = onlineAutoplay,
-                        onCheckedChange = viewModel::setOnlineAutoplay
-                    )
-                }
-                items(listOf(false, true)) { mobile ->
+                if (selectedSetting == null || selectedSetting == "Streaming quality") items(listOf(false, true)) { mobile ->
                     Text(if (mobile) "Mobile data quality" else "Wi-Fi quality", style = MaterialTheme.typography.titleMedium)
                     Spacer(modifier = Modifier.height(6.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -423,9 +575,9 @@ fun SettingsScreen(
             }
 
             // 5. Downloads (Explicitly hidden in Offline mode)
-            if (prefs.homeSource == HomeSource.ONLINE && matchesCategory("Downloads", "Offline", "Wi-Fi", "Cache")) {
+            if (prefs.homeSource == HomeSource.ONLINE && category == SettingsCategory.STREAMING) {
                 item { SectionHeader("Downloads") }
-                item {
+                setting("Wi-Fi only downloads") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -443,10 +595,32 @@ fun SettingsScreen(
                 item { HorizontalDivider() }
             }
 
+            if (category == SettingsCategory.LYRICS) {
+                item { SectionHeader("Lyrics appearance") }
+                setting("Focus Appearance") {
+                    Card(
+                        onClick = { showLyricsAppearance = true },
+                        modifier = Modifier.fillMaxWidth().testTag("settings-lyrics-appearance")
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Focus Appearance", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                            Text(if (prefs.progressiveLyrics) "Focus" else "Classic", color = accent)
+                            Spacer(Modifier.width(12.dp))
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null,
+                                modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                item { HorizontalDivider() }
+            }
+
             // 6. Lyrics
-            if (matchesCategory("Lyrics", "LRCLIB", "Synced", "LRC", "Cache", "Upload")) {
-                item { SectionHeader("Lyrics") }
-                item {
+            if (category == SettingsCategory.LYRICS) {
+                item { SectionHeader("Lyrics sources") }
+                setting("Auto-fetch Synced Lyrics (LRCLIB)") {
                     SettingsSwitchRow(
                         title = "Auto-fetch Synced Lyrics (LRCLIB)",
                         subtitle = "Automatically look up time-synced lyrics on LRCLIB when no manual or embedded lyrics exist",
@@ -454,7 +628,7 @@ fun SettingsScreen(
                         onCheckedChange = viewModel::setAutoLyricsEnabled
                     )
                 }
-                item {
+                setting("Clear Cached Remote Lyrics") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(onClick = viewModel::clearRemoteLyricsCache) {
                             Text("Clear Cached Remote Lyrics")
@@ -473,9 +647,12 @@ fun SettingsScreen(
             }
 
             // 7. Library / Playlists
-            if (matchesCategory("Library", "Playlists", "Duration", "Folders", "Filter")) {
+            if (category == SettingsCategory.LIBRARY) {
                 item { SectionHeader("Library & Playlists") }
-                item {
+                setting("Swipe actions in song lists") { SettingsSwitchRow("Swipe actions in song lists", "Right: Play Next | Left: Add to Queue",
+                    prefs.songListSwipeActions, viewModel::setSongListSwipeActions) }
+
+                setting("Minimum Track Duration") {
                     Column {
                         Text(
                             text = "Minimum Track Duration (${prefs.minDurationSec}s)",
@@ -500,10 +677,18 @@ fun SettingsScreen(
             }
 
             // 8. Insights / Privacy
-            if (matchesCategory("Insights", "Privacy", "Resonance", "Recommendations", "Personalization", "Discovery", "History")) {
-                item {
+            if (category == SettingsCategory.RESONANCE) {
+                setting("Online autoplay") {
+                    SettingsSwitchRow(
+                        title = "Online autoplay",
+                        subtitle = "Continue with related songs when the queue ends",
+                        checked = onlineAutoplay,
+                        onCheckedChange = viewModel::setOnlineAutoplay
+                    )
+                }
+                setting("Personalized Recommendations") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SectionHeader("Insights & Privacy")
+                        SectionHeader("Resonance")
                         Text(
                             text = "Resonance Recommendations",
                             style = MaterialTheme.typography.titleMedium,
@@ -536,21 +721,48 @@ fun SettingsScreen(
                             OutlinedButton(onClick = { confirmResetPersonalization = true }) {
                                 Text("Reset personalization")
                             }
-                            OutlinedButton(onClick = { confirmClearHistory = true }) {
-                                Text("Clear Listening History")
-                            }
                         }
                         resonanceStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = accent, modifier = Modifier.padding(top = 6.dp)) }
-                        insightsStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = accent, modifier = Modifier.padding(top = 4.dp)) }
                     }
                 }
                 item { HorizontalDivider() }
             }
 
+            if (category == SettingsCategory.INSIGHTS) {
+                setting("Open Unified Insights") {
+                    Button(onClick = { onOpenInsights?.invoke() }, enabled = onOpenInsights != null) { Text("Open Unified Insights") }
+                    Text("Listening activity, calendar, export and Laya Rewind", style = MaterialTheme.typography.bodySmall)
+                }
+                setting("Clear Listening History") {
+                    OutlinedButton(onClick = { confirmClearHistory = true }) { Text("Clear Listening History") }
+                    insightsStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = accent) }
+                }
+            }
+            if (category == SettingsCategory.NOTIFICATIONS) {
+                setting("Notification settings") {
+                    Text("Manage Laya media notifications and lockscreen visibility in Android settings.", style = MaterialTheme.typography.bodyMedium)
+                    OutlinedButton(onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                        }
+                    }) { Text("Notification settings") }
+                }
+            }
+            if (category == SettingsCategory.LIBRARY) {
+                setting("Open library") {
+                    OutlinedButton(onClick = { onOpenLibrary?.invoke() }, enabled = onOpenLibrary != null) { Text("Open library") }
+                    Text("Scan music and browse the local library", style = MaterialTheme.typography.bodySmall)
+                }
+                setting("Online playlists") {
+                    OutlinedButton(onClick = { onOpenOnlinePlaylists?.invoke() }, enabled = onOpenOnlinePlaylists != null) { Text("Online playlists") }
+                    Text("Manage playlists and migrate Spotify playlists", style = MaterialTheme.typography.bodySmall)
+                }
+            }
             // 9. Backup & Restore
-            if (matchesCategory("Backup", "Restore", "Export", "Import", "JSON")) {
+            if (category == SettingsCategory.DATA) {
                 item { SectionHeader("Backup & Restore") }
-                item {
+                setting("Backup & Restore") {
                     Text(
                         text = "Export or restore device playlists, favorites, imported lyrics and song bookmarks as JSON.",
                         style = MaterialTheme.typography.bodySmall,
@@ -584,9 +796,10 @@ fun SettingsScreen(
             }
 
             // 10. Diagnostics / About
-            if (matchesCategory("Diagnostics", "About", "Version", "Route", "Format", "GitHub", "Logs", "Export")) {
+            if (category == SettingsCategory.ABOUT) {
+                setting("Software Update") { com.example.laya.update.SoftwareUpdatePanel() }
                 item { SectionHeader("Diagnostics & About") }
-                item {
+                setting("Diagnostics") {
                     val bitrateText = currentSong?.let { active ->
                         confirmedBitrates[active.stableSongKey]?.let { "$it kbps" }
                     }
@@ -613,7 +826,7 @@ fun SettingsScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text("Laya v${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_TYPE})", fontWeight = FontWeight.SemiBold)
+                            Text("Laya v${appVersion.name} (${appVersion.code}, ${BuildConfig.BUILD_TYPE})", fontWeight = FontWeight.SemiBold)
                             Text("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • ${Build.SUPPORTED_ABIS.joinToString()}", style = MaterialTheme.typography.bodySmall)
                             Text("Output Route: ${soundStudioState.capabilities.activeRoute.label} (${soundStudioState.capabilities.deviceName})", style = MaterialTheme.typography.bodySmall)
                             Text("Effects: ${soundStudioState.capabilities.supportedEffectsSummary}", style = MaterialTheme.typography.bodySmall)
@@ -642,7 +855,7 @@ fun SettingsScreen(
                 }
 
                 if (onNavigateIconAudit != null) {
-                    item {
+                    setting("Icon Audit & Verification") {
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -666,7 +879,7 @@ fun SettingsScreen(
                     }
                 }
 
-                item {
+                setting("About Laya") {
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -683,7 +896,7 @@ fun SettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("About LAYA", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = "Version ${BuildConfig.VERSION_NAME} • Architecture & Credits",
+                                    text = "Version ${appVersion.name} • Architecture & Credits",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -734,6 +947,21 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun SettingsCategoryRow(title: String, description: String, icon: ImageVector, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)
+        .padding(vertical = 12.dp, horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
 fun SectionHeader(title: String) {
     Text(
         text = title,
@@ -761,7 +989,7 @@ fun SettingsSwitchRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(modifier = Modifier.width(16.dp))
         Switch(
@@ -795,4 +1023,20 @@ private fun SleepTimerStatusTitle(
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier.testTag("settings-sleep-timer-status")
     )
+}
+
+@Composable
+private fun PlayerChoice(label: String, selected: String, choices: List<String>, select: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    androidx.compose.foundation.layout.Box {
+        OutlinedButton(onClick = { expanded = true }) { Text("$label \u00B7 $selected") }
+        androidx.compose.material3.DropdownMenu(expanded, { expanded = false }) {
+            choices.forEach { choice ->
+                androidx.compose.material3.DropdownMenuItem(text = { Text(choice) }, onClick = {
+                    select(choice)
+                    expanded = false
+                })
+            }
+        }
+    }
 }

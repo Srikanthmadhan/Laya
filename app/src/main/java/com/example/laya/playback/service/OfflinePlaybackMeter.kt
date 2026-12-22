@@ -34,6 +34,7 @@ internal class OfflinePlaybackMeter(
     private var startedAt = 0L
     private var lastTick = 0L
     private var listened = 0L
+    private val intervals = mutableListOf<Pair<Long, Long>>()
     private var wasPlaying = false
     private var started = false
     private var recommended = false
@@ -82,7 +83,15 @@ internal class OfflinePlaybackMeter(
         val now = elapsedClock()
         val wall = wallClock()
         if (wasPlaying && started && entry != null) {
-            listened += (now - lastTick).coerceAtLeast(0L)
+            val elapsed = (now - lastTick).coerceAtLeast(0L)
+            listened += elapsed
+            if (elapsed > 0) {
+                val start = wall - elapsed
+                val previous = intervals.lastOrNull()
+                if (previous != null && kotlin.math.abs(start - previous.second) <= 1000L) {
+                    intervals[intervals.lastIndex] = previous.first to (previous.second + elapsed)
+                } else intervals.add(start to wall)
+            }
         }
         val itemChanged = item?.mediaId != entry?.mediaId
         if (itemChanged || completed) {
@@ -107,7 +116,8 @@ internal class OfflinePlaybackMeter(
                             durationMs = duration,
                             isCompleted = isCompleted,
                             isSkipped = isSkipped,
-                            isOnline = false
+                            isOnline = false,
+                            listeningIntervals = intervals.joinToString(";") { "${it.first},${it.second}" }
                         ),
                         qualified
                     )
@@ -122,6 +132,7 @@ internal class OfflinePlaybackMeter(
             started = false
             startedAt = wall
             listened = 0L
+            intervals.clear()
         }
         if (playing && entry != null) {
             if (!started) {

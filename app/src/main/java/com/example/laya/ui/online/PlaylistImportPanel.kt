@@ -122,10 +122,10 @@ internal data class ImportPreview(val source: String, val playlists: List<Import
 internal fun PlaylistPanel(title: String, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
-            modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(.95f).fillMaxHeight(.9f),
+            modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(.95f).fillMaxHeight().padding(vertical = 4.dp),
             shape = MaterialTheme.shapes.large
         ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                     TextButton(onClick = onClose) { Text("Close") }

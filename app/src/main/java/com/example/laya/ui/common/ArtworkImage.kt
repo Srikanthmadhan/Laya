@@ -28,20 +28,24 @@ fun ArtworkImage(
     artworkUri: String?,
     modifier: Modifier = Modifier,
     size: Dp = 56.dp,
-    shape: Shape = RoundedCornerShape(8.dp)
+    shape: Shape = RoundedCornerShape(8.dp),
+    playerArtwork: Boolean = false,
+    contentScale: ContentScale = ContentScale.Crop,
+    showPlaceholder: Boolean = false
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val reducedMotion = LocalReducedMotion.current
-    val sizePx = with(density) { size.roundToPx().coerceAtLeast(1) }
-    val useCrossfade = !reducedMotion && size > 72.dp
+    val sizePx = with(density) { (if (playerArtwork) 420.dp else size).roundToPx().coerceAtLeast(1) }
+    val useCrossfade = !playerArtwork && !reducedMotion && size > 72.dp
     val data: Any = if (!artworkUri.isNullOrBlank()) artworkUri else R.drawable.logo
-    val request = remember(context, data, sizePx, useCrossfade) {
+    val request = remember(context, data, sizePx, useCrossfade, showPlaceholder) {
         ImageRequest.Builder(context)
             .data(data)
             .size(sizePx)
             .precision(Precision.INEXACT)
             .crossfade(if (useCrossfade) 150 else 0)
+            .apply { if (showPlaceholder) placeholder(R.drawable.logo) }
             .error(R.drawable.logo)
             .fallback(R.drawable.logo)
             .build()
@@ -56,7 +60,7 @@ fun ArtworkImage(
         AsyncImage(
             model = request,
             contentDescription = if (!artworkUri.isNullOrBlank()) "Artwork" else "Logo Artwork",
-            contentScale = ContentScale.Crop,
+            contentScale = contentScale,
             modifier = Modifier.fillMaxSize()
         )
     }

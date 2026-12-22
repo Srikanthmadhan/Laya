@@ -85,6 +85,7 @@ class ResonanceEvaluationTest {
             bandit = ResonanceBandit(),
             discoveryIntensity = 0.20f,
             count = 10,
+            random = kotlin.random.Random(42),
             nowMs = now
         ).map { it.song }
 

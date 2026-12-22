@@ -24,7 +24,8 @@ enum class UnifiedInsightsRange(val label: String) {
     WEEK("Week"),
     MONTH("Month"),
     YEAR("Year"),
-    ALL_TIME("All time")
+    ALL_TIME("All time"),
+    CUSTOM("Custom")
 }
 
 data class UnifiedRankedItem(
@@ -34,13 +35,15 @@ data class UnifiedRankedItem(
     val artworkUri: String?,
     val listenedMs: Long,
     val plays: Int,
-    val isOnline: Boolean
+    val isOnline: Boolean,
+    val representativeSong: Song? = null
 )
 
 data class UnifiedTransportSplit(
     val localMs: Long,
     val streamedMs: Long,
-    val downloadedMs: Long
+    val downloadedMs: Long,
+    val unknownMs: Long = 0
 )
 
 data class UnifiedRecommendationSummary(
@@ -55,10 +58,21 @@ data class UnifiedRecommendationSummary(
 data class UnifiedDayStat(
     val day: LocalDate,
     val offlineMs: Long,
-    val onlineMs: Long
+    val onlineMs: Long,
+    val plays: Int = 0
 ) {
     val totalMs: Long get() = offlineMs + onlineMs
 }
+
+data class UnifiedCalendarDay(
+    val day: LocalDate,
+    val listenedMs: Long,
+    val plays: Int,
+    val artworkUri: String?,
+    val tracks: List<UnifiedRankedItem>,
+    val artists: List<UnifiedRankedItem>,
+    val albums: List<UnifiedRankedItem>
+)
 
 data class UnifiedInsightsReport(
     val filter: InsightsSourceFilter,
@@ -89,7 +103,13 @@ data class UnifiedInsightsReport(
     val heatmap: Array<IntArray>,
     val recommendationSummary: UnifiedRecommendationSummary,
     val summaryBullets: List<String>,
-    val shareableRecap: String
+    val shareableRecap: String,
+    val hourlyListeningMs: List<Long> = emptyList(),
+    val calendarDays: Map<LocalDate, UnifiedCalendarDay> = emptyMap(),
+    val newTracks: List<UnifiedRankedItem> = emptyList(),
+    val replayedTracks: List<UnifiedRankedItem> = emptyList(),
+    val newArtists: List<UnifiedRankedItem> = emptyList(),
+    val rediscoveredTracks: List<UnifiedRankedItem> = emptyList()
 )
 
 data class InsightsSelection(
@@ -125,16 +145,17 @@ internal fun calculateUnifiedInsights(
     customStartDay: LocalDate? = null,
     selection: InsightsSelection = InsightsSelection(),
     rankLimit: Int = 10,
-    downloadedTrackKeys: Set<String> = emptySet()
+    downloadedTrackKeys: Set<String> = emptySet(),
+    includeCalendar: Boolean = false
 ): UnifiedInsightsReport {
-    val dedupedOffline = offlineEvents.distinctBy { it.id }
+    val dedupedOffline = offlineEvents.distinctBy { if (it.id > 0) it.id else it }.filter { it.listenedMs > 0L }
 
     val startDay = customStartDay ?: when (range) {
         UnifiedInsightsRange.TODAY -> today
         UnifiedInsightsRange.WEEK -> today.minusDays(6)
         UnifiedInsightsRange.MONTH -> today.minusMonths(1).plusDays(1)
         UnifiedInsightsRange.YEAR -> today.minusYears(1).plusDays(1)
-        UnifiedInsightsRange.ALL_TIME -> {
+        UnifiedInsightsRange.ALL_TIME, UnifiedInsightsRange.CUSTOM -> {
             val minOff = dedupedOffline.minOfOrNull {
                 Instant.ofEpochMilli(it.startTimeMs).atZone(zone).toLocalDate()
             }
@@ -160,6 +181,8 @@ internal fun calculateUnifiedInsights(
         )
     }
 
+    val legacyByDayTrack = legacyRows.groupBy { it.day to it.trackKey }
+
     data class AggEntry(
         val key: String,
         val song: Song?,
@@ -174,7 +197,10 @@ internal fun calculateUnifiedInsights(
         val plays: Int,
         val completed: Int,
         val skipped: Int,
-        val sessions: Int
+        val sessions: Int,
+        val measuredStreamedMs: Long = 0,
+        val measuredDownloadedMs: Long = 0,
+        val hourlyRecord: Boolean = false
     )
 
     val entries = ArrayList<AggEntry>()
@@ -183,34 +209,37 @@ internal fun calculateUnifiedInsights(
     for (ev in dedupedOffline) {
         val local = Instant.ofEpochMilli(ev.startTimeMs).atZone(zone)
         val day = local.toLocalDate()
-        if (day.isBefore(startDay) || day.isAfter(today)) continue
         val song = songsByKey[ev.songKey]
         val downloaded = song?.isOnlineDownload() == true || ev.songKey in downloadedTrackKeys
         val originOnline = ev.isOnline || downloaded
         // Avoid double counting legacy online PlayEvents already represented in onlineHours
-        if (ev.isOnline && !downloaded && onlineHoursByDayTrack.containsKey(day.toString() to ev.songKey)) continue
+        if (ev.isOnline && !downloaded && (onlineHoursByDayTrack[day.toString() to ev.songKey]?.any { it.listenedMs > 0 || it.plays > 0 } == true ||
+                legacyByDayTrack[day.toString() to ev.songKey]?.any { it.listenedMs > 0 || it.plays > 0 } == true)) continue
         val include = when (filter) {
             InsightsSourceFilter.OFFLINE -> !originOnline
             InsightsSourceFilter.ONLINE -> originOnline
             InsightsSourceFilter.BOTH -> true
         }
         if (!include || !selection.matches(song, song?.title ?: ev.songTitle, song?.artist ?: ev.artist, song?.album.orEmpty())) continue
-        entries += AggEntry(
-            key = ev.songKey,
-            song = song,
-            title = song?.title ?: ev.songTitle,
-            artist = song?.artist ?: ev.artist,
-            album = song?.album.orEmpty(),
-            isOnlineOrigin = originOnline,
-            isDownloaded = downloaded,
-            day = day,
-            hour = local.hour,
-            listenedMs = ev.listenedMs.coerceAtLeast(0L),
-            plays = 1,
-            completed = if (ev.isCompleted) 1 else 0,
-            skipped = if (ev.isSkipped) 1 else 0,
-            sessions = 1
-        )
+        for (slice in ev.listeningSlices(zone)) {
+            if (slice.day !in startDay..today) continue
+            entries += AggEntry(
+                key = ev.songKey,
+                song = song,
+                title = song?.title ?: ev.songTitle,
+                artist = song?.artist ?: ev.artist,
+                album = song?.album.orEmpty(),
+                isOnlineOrigin = originOnline,
+                isDownloaded = downloaded,
+                day = slice.day,
+                hour = slice.hour,
+                listenedMs = slice.listenedMs,
+                plays = slice.plays,
+                completed = slice.completions,
+                skipped = slice.skips,
+                sessions = slice.sessions
+            )
+        }
     }
 
     // 2) Process OnlineHour + legacy OnlineListening (always ONLINE origin, without double-counting)
@@ -221,6 +250,7 @@ internal fun calculateUnifiedInsights(
         for (h in onlineRows) {
             val day = runCatching { LocalDate.parse(h.day) }.getOrNull() ?: continue
             if (day.isBefore(startDay) || day.isAfter(today)) continue
+            if (h.listenedMs <= 0L && h.plays <= 0 && h.sessions <= 0) continue
             val song = songsByKey[h.trackKey]
             val downloaded = song?.isOnlineDownload() == true || h.trackKey in downloadedTrackKeys
             if (!selection.matches(song, song?.title ?: h.trackKey.removePrefix("jiosaavn:"), song?.artist.orEmpty(), song?.album.orEmpty())) continue
@@ -238,7 +268,10 @@ internal fun calculateUnifiedInsights(
                 plays = h.plays.coerceAtLeast(0),
                 completed = h.completions.coerceAtLeast(0),
                 skipped = h.skips.coerceAtLeast(0),
-                sessions = h.sessions.coerceAtLeast(0)
+                sessions = h.sessions.coerceAtLeast(0),
+                measuredStreamedMs = h.streamedMs.coerceIn(0, h.listenedMs.coerceAtLeast(0)),
+                measuredDownloadedMs = h.downloadedMs.coerceIn(0, h.listenedMs.coerceAtLeast(0) - h.streamedMs.coerceIn(0, h.listenedMs.coerceAtLeast(0))),
+                hourlyRecord = true
             )
         }
     }
@@ -247,47 +280,84 @@ internal fun calculateUnifiedInsights(
     val offlineMs = entries.filter { !it.isOnlineOrigin }.sumOf { it.listenedMs }
     val onlineMs = entries.filter { it.isOnlineOrigin }.sumOf { it.listenedMs }
     val localTransportMs = entries.filter { !it.isOnlineOrigin && !it.isDownloaded }.sumOf { it.listenedMs }
-    val downloadedTransportMs = entries.filter { it.isDownloaded }.sumOf { it.listenedMs }
-    val streamedTransportMs = entries.filter { it.isOnlineOrigin && !it.isDownloaded }.sumOf { it.listenedMs }
+    val downloadedTransportMs = entries.sumOf { if (it.hourlyRecord) it.measuredDownloadedMs else if (it.isDownloaded) it.listenedMs else 0L }
+    val streamedTransportMs = entries.sumOf { if (it.hourlyRecord) it.measuredStreamedMs else if (it.isOnlineOrigin && !it.isDownloaded) it.listenedMs else 0L }
+    val unknownTransportMs = totalMs - localTransportMs - downloadedTransportMs - streamedTransportMs
 
     val totalPlays = entries.sumOf { it.plays }
     val totalSessions = entries.sumOf { it.sessions }
     val totalCompletions = entries.sumOf { it.completed }
     val totalSkips = entries.sumOf { it.skipped }
 
-    // Reconcile unique tracks reliably via RecordingIdentity (or track key when unavailable)
-    val trackGroups = entries.groupBy { entry ->
-        val song = entry.song
-        if (song != null) {
-            val id = song.recordingIdentity(song.recordingId)
-            val recId = id.recordingId
-            if (recId != null) "isrc:$recId"
-            else if (id.title.isNotEmpty() && id.artists.isNotEmpty() && id.durationMs > 0L) {
+    // Reconcile recording groups using available identity metadata.
+    val identities = HashMap<String, String>()
+    fun canonicalKey(key: String): String = identities.getOrPut(key) {
+        val id = songsByKey[key]?.let { it.recordingIdentity(it.recordingId) }
+        when {
+            id?.recordingId != null -> "isrc:${id.recordingId}"
+            id != null && id.title.isNotEmpty() && id.artists.isNotEmpty() && id.durationMs > 0L ->
                 "rec:${id.title}|${id.artists.sorted().joinToString(",")}|${id.durationMs / 3_000L}"
-            } else entry.key
-        } else entry.key
+            else -> key
+        }
     }
-
-    val firstTimeTracks = trackGroups.count { (_, rows) -> rows.sumOf { it.plays } == 1 }
-    val repeatedTracks = trackGroups.count { (_, rows) -> rows.sumOf { it.plays } >= 2 }
-    val discoveryRate = if (trackGroups.isNotEmpty()) {
-        firstTimeTracks.toFloat() / trackGroups.size.toFloat()
-    } else null
+    val trackGroups = entries.filter { it.listenedMs > 0 || it.plays > 0 }.groupBy { canonicalKey(it.key) }
+    val firstPlayed = HashMap<String, LocalDate>()
+    val lastBeforeRange = HashMap<String, LocalDate>()
+    val firstArtistDays = HashMap<String, LocalDate>()
+    fun registerFirst(key: String, day: LocalDate) {
+        if (day > today) return
+        val canonical = canonicalKey(key)
+        firstPlayed.merge(canonical, day) { first, second -> minOf(first, second) }
+        if (day < startDay) lastBeforeRange.merge(canonical, day) { first, second -> maxOf(first, second) }
+        val song = songsByKey[key] ?: return
+        ArtistCreditParser.parse(song.artist, song.title).forEach { credit ->
+            val artistKey = catalogText(credit.name)
+            if (artistKey.isNotBlank() && artistKey != "unknown artist") {
+                firstArtistDays.merge(artistKey, day) { first, second -> minOf(first, second) }
+            }
+        }
+    }
+    for (event in dedupedOffline) {
+        val song = songsByKey[event.songKey]
+        val online = event.isOnline || song?.isOnlineDownload() == true || event.songKey in downloadedTrackKeys
+        if ((filter != InsightsSourceFilter.ONLINE || online) && (filter != InsightsSourceFilter.OFFLINE || !online) &&
+            event.listenedMs >= qualifiedPlayThreshold(event.durationMs)) {
+            event.listeningSlices(zone).firstOrNull { it.plays > 0 }?.let { registerFirst(event.songKey, it.day) }
+        }
+    }
+    if (filter != InsightsSourceFilter.OFFLINE) {
+        (onlineHours + legacyRows).filter { it.plays > 0 }.forEach { row ->
+            runCatching { LocalDate.parse(row.day) }.getOrNull()?.let { registerFirst(row.trackKey, it) }
+        }
+    }
+    val newKeys = trackGroups.filter { (key, rows) -> rows.sumOf { it.plays } > 0 && firstPlayed[key]?.let { it >= startDay } == true }.keys
+    val rediscoveredKeys = trackGroups.filter { (key, rows) ->
+        val previous = lastBeforeRange[key] ?: return@filter false
+        val first = rows.filter { it.plays > 0 }.minOfOrNull { it.day } ?: return@filter false
+        ChronoUnit.DAYS.between(previous, first) >= 30
+    }.keys
+    val repeatedKeys = trackGroups.filter { (_, rows) -> rows.sumOf { it.plays } >= 2 }.keys
+    val firstTimeTracks = newKeys.size
+    val repeatedTracks = repeatedKeys.size
+    val discoveryRate = if (trackGroups.isNotEmpty()) firstTimeTracks.toFloat() / trackGroups.size else null
 
     val artistSet = HashSet<String>()
     val albumSet = HashSet<String>()
     val genresMap = HashMap<String, Long>()
     val languagesMap = HashMap<String, Long>()
     val heatmap = Array(7) { IntArray(24) }
+    val hourlyListening = LongArray(24)
     val activeDays = HashSet<LocalDate>()
 
     for (entry in entries) {
+        if (entry.listenedMs <= 0L && entry.plays <= 0) continue
         if (entry.listenedMs > 0L) activeDays += entry.day
         if (entry.hour in 0..23) {
             val dow = (entry.day.dayOfWeek.value % 7) // Sun=0 .. Sat=6
-            heatmap[dow][entry.hour]++
+            heatmap[dow][entry.hour] += (entry.listenedMs / 1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            hourlyListening[entry.hour] += entry.listenedMs
         }
-        val parsedArtists = if (entry.artist.isNotBlank()) {
+        val parsedArtists = if (entry.artist.isNotBlank() && !entry.artist.equals("Unknown artist", true)) {
             ArtistCreditParser.parse(entry.artist, entry.title).map { it.name }.filter { catalogText(it).isNotEmpty() }
         } else emptyList()
         parsedArtists.forEach { artistSet += catalogText(it) }
@@ -309,7 +379,7 @@ internal fun calculateUnifiedInsights(
 
     val streaks = listeningStreaks(activeDays, today)
 
-    val topTracks = trackGroups.entries.map { (id, rows) ->
+    val rankedTracks = trackGroups.entries.map { (id, rows) ->
         val sample = rows.first()
         UnifiedRankedItem(
             key = id,
@@ -318,13 +388,16 @@ internal fun calculateUnifiedInsights(
             artworkUri = rows.firstNotNullOfOrNull { it.song?.artworkUri },
             listenedMs = rows.sumOf { it.listenedMs },
             plays = rows.sumOf { it.plays },
-            isOnline = rows.any { it.isOnlineOrigin }
+            isOnline = rows.any { it.isOnlineOrigin },
+            representativeSong = rows.firstNotNullOfOrNull { it.song }
         )
-    }.sortedWith(compareByDescending<UnifiedRankedItem> { it.listenedMs }.thenBy { it.title }).take(rankLimit)
+    }.sortedWith(compareByDescending<UnifiedRankedItem> { it.listenedMs }.thenBy { it.title })
+    val topTracks = rankedTracks.take(rankLimit)
 
     val artistGroups = HashMap<String, MutableList<AggEntry>>()
     val artistDisplay = HashMap<String, String>()
     for (entry in entries) {
+        if (entry.listenedMs <= 0 && entry.plays <= 0 || entry.artist.equals("Unknown artist", true)) continue
         val names = ArtistCreditParser.parse(entry.artist, entry.title).map { it.name }
             .filter { catalogText(it).isNotEmpty() }
         for (name in names) {
@@ -341,7 +414,8 @@ internal fun calculateUnifiedInsights(
             artworkUri = rows.firstNotNullOfOrNull { it.song?.artworkUri },
             listenedMs = rows.sumOf { it.listenedMs },
             plays = rows.sumOf { it.plays },
-            isOnline = rows.any { it.isOnlineOrigin }
+            isOnline = rows.any { it.isOnlineOrigin },
+            representativeSong = rows.firstNotNullOfOrNull { it.song }
         )
     }.sortedWith(compareByDescending<UnifiedRankedItem> { it.listenedMs }.thenBy { it.title }).take(rankLimit)
 
@@ -356,7 +430,8 @@ internal fun calculateUnifiedInsights(
             artworkUri = rows.firstNotNullOfOrNull { it.song?.artworkUri },
             listenedMs = rows.sumOf { it.listenedMs },
             plays = rows.sumOf { it.plays },
-            isOnline = rows.any { it.isOnlineOrigin }
+            isOnline = rows.any { it.isOnlineOrigin },
+            representativeSong = rows.firstNotNullOfOrNull { it.song }
         )
     }.sortedWith(compareByDescending<UnifiedRankedItem> { it.listenedMs }.thenBy { it.title }).take(rankLimit)
 
@@ -366,9 +441,27 @@ internal fun calculateUnifiedInsights(
             UnifiedDayStat(
                 day = day,
                 offlineMs = rows.filter { !it.isOnlineOrigin }.sumOf { it.listenedMs },
-                onlineMs = rows.filter { it.isOnlineOrigin }.sumOf { it.listenedMs }
+                onlineMs = rows.filter { it.isOnlineOrigin }.sumOf { it.listenedMs },
+                plays = rows.sumOf { it.plays }
             )
         }
+
+    val calendarDays = if (includeCalendar) entries.groupBy { it.day }.mapValues { (day, rows) ->
+        fun rank(groups: Map<String, List<AggEntry>>, title: (String, AggEntry) -> String): List<UnifiedRankedItem> =
+            groups.map { (key, group) ->
+                val first = group.first()
+                UnifiedRankedItem(key, title(key, first), first.artist, group.firstNotNullOfOrNull { it.song?.artworkUri },
+                    group.sumOf { it.listenedMs }, group.sumOf { it.plays }, group.any { it.isOnlineOrigin })
+            }.sortedByDescending { it.listenedMs }
+        val tracks = rank(rows.groupBy { canonicalKey(it.key) }) { _, first -> first.title }
+        val albums = rank(rows.filter { catalogText(it.album).isNotEmpty() }.groupBy { catalogText(it.album) }) { _, first -> first.album }
+        val names = rows.flatMap { row -> ArtistCreditParser.parse(row.artist, row.title).map { it.name to row } }
+            .filter { catalogText(it.first).isNotEmpty() }
+        val artistLabels = names.associate { catalogText(it.first) to it.first }
+        val artists = rank(names.groupBy({ catalogText(it.first) }, { it.second })) { key, _ -> artistLabels[key].orEmpty() }
+        UnifiedCalendarDay(day, rows.sumOf { it.listenedMs }, rows.sumOf { it.plays },
+            albums.firstNotNullOfOrNull { it.artworkUri } ?: tracks.firstNotNullOfOrNull { it.artworkUri }, tracks, artists, albums)
+    } else emptyMap()
 
     // Resonance recommendation metrics (only if observable in resonance_events)
     val filteredResonance = resonanceEvents.filter { ev ->
@@ -379,7 +472,7 @@ internal fun calculateUnifiedInsights(
             InsightsSourceFilter.BOTH -> true
         }
         val song = songsByKey[ev.songKey]
-        sourceMatch && ev.impression && !day.isBefore(startDay) && !day.isAfter(today) &&
+        sourceMatch && ev.impression && ev.outcome != "EXPLICIT_FEEDBACK" && !day.isBefore(startDay) && !day.isAfter(today) &&
             selection.matches(song, song?.title.orEmpty(), song?.artist.orEmpty(), song?.album.orEmpty())
     }.distinctBy { it.dedupeKey }
 
@@ -435,7 +528,7 @@ internal fun calculateUnifiedInsights(
         repeatedTracks = repeatedTracks,
         currentStreakDays = streaks.current,
         longestStreakDays = streaks.longest,
-        transportSplit = UnifiedTransportSplit(localTransportMs, streamedTransportMs, downloadedTransportMs),
+        transportSplit = UnifiedTransportSplit(localTransportMs, streamedTransportMs, downloadedTransportMs, unknownTransportMs),
         topTracks = topTracks,
         topArtists = topArtists,
         topAlbums = topAlbums,
@@ -452,6 +545,12 @@ internal fun calculateUnifiedInsights(
             acceptanceRate = recAcceptanceRate
         ),
         summaryBullets = summaryBullets,
-        shareableRecap = recap
+        shareableRecap = recap,
+        hourlyListeningMs = hourlyListening.toList(),
+        calendarDays = calendarDays,
+        newTracks = rankedTracks.filter { it.key in newKeys }.take(10),
+        replayedTracks = rankedTracks.filter { it.key in repeatedKeys }.take(10),
+        newArtists = topArtists.filter { firstArtistDays[it.key]?.let { day -> day >= startDay } == true },
+        rediscoveredTracks = rankedTracks.filter { it.key in rediscoveredKeys }.take(10)
     )
 }

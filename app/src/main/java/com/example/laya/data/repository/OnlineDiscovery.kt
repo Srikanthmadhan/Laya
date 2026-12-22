@@ -11,6 +11,7 @@ import com.example.laya.playback.player.isAlternateVersion
 import com.example.laya.playback.player.recordingIdentity
 import com.example.laya.playback.player.recentRecordingKeys
 import com.example.laya.recommendation.ResonanceRepository
+import com.example.laya.recommendation.RecommendationObjective
 import kotlin.math.abs
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -187,7 +188,8 @@ class OnlineDiscovery @Inject constructor(
         count: Int = 8,
         session: List<Song> = emptyList(),
         upcoming: List<Song> = emptyList(),
-        excludedSongs: List<Song> = emptyList()
+        excludedSongs: List<Song> = emptyList(),
+        objective: RecommendationObjective = RecommendationObjective.AUTOPLAY
     ): List<Song> = coroutineScope {
         if (!seed.isOnline || count <= 0) return@coroutineScope emptyList()
         val library = try {
@@ -219,22 +221,28 @@ class OnlineDiscovery @Inject constructor(
         val historySongs = library.songs(library.recentTracks).associateBy(Song::stableSongKey)
         val recent = recentRecordingKeys(library.recentTracks) { key -> historySongs[key]?.let(::recording) }
         val settings = resonance?.recommendationSettings()
-        val hardExcluded = excluded + recent + library.hidden + settings?.excludedTracks.orEmpty() + excludedSongs.map(Song::stableSongKey)
+        val hardExcluded = excluded + library.hidden + settings?.excludedTracks.orEmpty() + excludedSongs.map(Song::stableSongKey)
         val blockedArtists = settings?.excludedArtists.orEmpty().map(::catalogText).toSet()
         val blockedSongs = library.songs(settings?.excludedTracks.orEmpty().toList())
-        val excludedRecordings = (excludedSongs + blockedSongs + library.songs((recent + library.hidden).toList())).map(::recording)
-        suspend fun rank(): List<Song> {
+        val excludedRecordings = (excludedSongs + blockedSongs + library.songs(library.hidden.toList())).map(::recording)
+        suspend fun rank(relaxRecent: Boolean = false): List<Song> {
+            val effectiveExcluded = if (relaxRecent) hardExcluded else hardExcluded + recent
+            val effectiveRecordings = if (relaxRecent) excludedRecordings else excludedRecordings + library.songs(recent.toList()).map(::recording)
             val resonanceRanked = if (resonance != null) {
                 try {
                     resonance.rankOnline(
                         seed = seed,
                         candidates = pulled + familiar,
                         library = library,
-                        excludedKeys = hardExcluded,
+                        excludedKeys = effectiveExcluded,
                         sessionKeys = session.map(Song::stableSongKey),
                         count = count,
                         traitsFor = api::knownTraits,
-                        excludedRecordings = excludedRecordings
+                        excludedRecordings = effectiveRecordings,
+                        recentPlayedKeys = recent,
+                        upcomingKeys = upcoming.map(Song::stableSongKey),
+                        objective = objective,
+                        relatedKeys = relatedKeys
                     ).map { it.song }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -248,7 +256,7 @@ class OnlineDiscovery @Inject constructor(
                 val rankingLibrary = if (settings?.personalizationEnabled == false) library.copy(
                     favourites = emptyList(), listening = emptyList(), favouriteArtists = emptySet(), playlistAdds = emptyMap()
                 ) else library
-                rankOnlineCandidates(seed, eligible, rankingLibrary, hardExcluded, count, metadata, api::knownTraits,
+                rankOnlineCandidates(seed, eligible, rankingLibrary, effectiveExcluded, count, metadata, api::knownTraits,
                     relatedKeys, session, upcoming, excludedSongs + blockedSongs)
             }
         }
@@ -261,6 +269,12 @@ class OnlineDiscovery @Inject constructor(
             pulled += search(3, queries.take(3))
             ranked = rank()
         }
+        if (ranked.size < count) {
+            val relaxed = rank(relaxRecent = true)
+            val unique = RecordingIndex(ranked.map(::recording))
+            val keys = ranked.mapTo(hashSetOf(), Song::stableSongKey)
+            ranked = (ranked + relaxed.filter { keys.add(it.stableSongKey) && unique.add(recording(it)) }).take(count)
+        }
         ranked
     }
 
@@ -268,13 +282,14 @@ class OnlineDiscovery @Inject constructor(
         if (resonance?.recommendationSettings()?.personalizationEnabled == false) return emptyList()
         val recent = library.songs(library.recentTracks.filterNot(library.hidden::contains))
         val favourites = library.songs(library.favourites.filterNot(library.hidden::contains))
-        val seed = recent.firstOrNull()
         val favourite = favourites.firstOrNull()
+        val seed = recent.firstOrNull() ?: favourite
+            ?: library.songs(library.tracks.keys.take(20)).firstOrNull { it.isAvailable }
         val excluded = mutableSetOf<String>()
         val mixed = mutableListOf<Song>()
         val sections = mutableListOf<DiscoveryShelf>()
         suspend fun add(label: String, track: Song) {
-            val songs = recommend(track, excluded, 8)
+            val songs = recommend(track, excluded, 8, objective = RecommendationObjective.FOR_YOU)
             if (songs.isEmpty()) return
             excluded += songs.map(Song::stableSongKey)
             mixed += songs
@@ -287,9 +302,13 @@ class OnlineDiscovery @Inject constructor(
             if (mixed.size > 6) sections += DiscoveryShelf("Recommended Tracks", mixed.drop(6))
         }
         val resonanceShelves = resonance?.let { res ->
-            runCatching {
+            try {
                 res.generateOnlineShelves(library, mixed, api::knownTraits)
-            }.getOrDefault(emptyList())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
         }.orEmpty()
         resonanceShelves.forEach { shelf ->
             if (sections.none { it.title == shelf.title }) {

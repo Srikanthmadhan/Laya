@@ -20,12 +20,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.time.LocalDate
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.random.Random
 
 @Singleton
 class ResonanceRepository @Inject constructor(
@@ -38,10 +35,48 @@ class ResonanceRepository @Inject constructor(
     private val banditMutex = Mutex()
     @Volatile private var cachedBandit: ResonanceBandit? = null
 
-    private val explanations = ConcurrentHashMap<String, ResonanceSignalBreakdown>()
-    private val impressionContexts = ConcurrentHashMap<String, FloatArray>()
-    private val impressionPropensities = ConcurrentHashMap<String, Float>()
-    private val impressionOrigins = ConcurrentHashMap<String, String>()
+    private data class Impression(
+        val breakdown: ResonanceSignalBreakdown,
+        val origin: String,
+        val context: FloatArray?,
+        val exposure: RecommendationExposure
+    )
+    private val impressions = LinkedHashMap<String, Impression>(512, .75f, true)
+    private val profileMutex = Mutex()
+    private data class Profile(val day: Long, val weights: MutableMap<String, Float>)
+    private val profiles = HashMap<String, Profile>()
+    private val graphMutex = Mutex()
+    private data class GraphTrack(
+        val songKey: String, val artists: List<String>, val album: String,
+        val genre: String, val language: String, val liked: Boolean, val inPlaylist: Boolean
+    )
+    private data class GraphCache(
+        val topology: List<GraphTrack>,
+        val playlists: Map<String, Set<String>>,
+        val graph: ResonanceGraph,
+        val features: Map<String, Pair<ResonanceTrack, FloatArray>>
+    )
+    private val graphs = LinkedHashMap<String, GraphCache>(4, .75f, true)
+
+    private suspend fun profileWeights(source: String, nowMs: Long): Map<String, Float> = profileMutex.withLock {
+        val day = nowMs / 86_400_000L
+        val cached = profiles[source]?.takeIf { it.day == day } ?: Profile(
+            day, resonanceDao.getProfileWeights(source, nowMs - 7 * 86_400_000L,
+                nowMs - 90 * 86_400_000L, nowMs).associate { it.songKey to it.weight }.toMutableMap()
+        ).also { profiles[source] = it }
+        cached.weights.toMap()
+    }
+
+    private suspend fun insertEvent(event: ResonanceEventEntity): Long = profileMutex.withLock {
+        val inserted = resonanceDao.insertEvent(event)
+        if (inserted > 0 && event.outcome !in setOf("FAILURE", "INTERRUPTED", "PAUSED")) {
+            profiles[event.source]?.weights?.merge(event.songKey,
+                event.reward + (event.activePlaybackMs / 60_000f).coerceAtMost(3f) * .4f, Float::plus)
+        }
+        inserted
+    }
+
+    private fun impression(songKey: String): Impression? = synchronized(impressions) { impressions[songKey] }
 
     private val _resetVersion = MutableStateFlow(0)
     val resetVersion = _resetVersion.asStateFlow()
@@ -71,15 +106,63 @@ class ResonanceRepository @Inject constructor(
         )
     }
 
-    fun explainTrack(songKey: String): ResonanceSignalBreakdown? = explanations[songKey]
+    fun explainTrack(songKey: String): ResonanceSignalBreakdown? = impression(songKey)?.breakdown
 
     fun markImpression(songKey: String, origin: String, breakdown: ResonanceSignalBreakdown, contextVector: FloatArray? = null) {
-        explanations[songKey] = breakdown
-        impressionPropensities[songKey] = breakdown.propensity
-        impressionOrigins[songKey] = origin
-        if (contextVector != null) {
-            impressionContexts[songKey] = contextVector
+        synchronized(impressions) {
+            val past = impressions[songKey]?.exposure
+            val now = System.currentTimeMillis()
+            val count = if (past != null && now - past.lastAtMs < 86_400_000L) past.count + 1 else 1
+            impressions[songKey] = Impression(breakdown, origin, contextVector, RecommendationExposure(count, now))
+            while (impressions.size > 512) impressions.remove(impressions.keys.first())
         }
+    }
+
+    private suspend fun rankShared(
+        seed: ResonanceTrack?,
+        candidates: List<ResonanceTrack>,
+        events: List<ResonanceEventEntity>,
+        sessionKeys: List<String>,
+        excludedKeys: Set<String>,
+        excludedArtists: Set<String>,
+        playlistsByTrack: Map<String, Set<String>>,
+        bandit: ResonanceBandit,
+        discoveryIntensity: Float,
+        count: Int,
+        nowMs: Long,
+        excludedRecordings: List<RecordingIdentity> = emptyList(),
+        objective: RecommendationObjective = RecommendationObjective.AUTOPLAY,
+        recentPlayedKeys: Set<String> = emptySet(),
+        upcomingKeys: List<String> = emptyList(),
+        relatedKeys: Set<String> = emptySet()
+    ): List<ResonanceRecommendation> {
+        if (candidates.isEmpty()) return emptyList()
+        val source = if (seed?.isOnline ?: candidates.first().isOnline) "ONLINE" else "OFFLINE"
+        val tracks = if (seed != null && candidates.none { it.songKey == seed.songKey }) candidates + seed else candidates
+        val topology = tracks.map { GraphTrack(it.songKey, it.artistKeys, it.albumKey, it.genreKey, it.languageKey, it.isLiked, it.inPlaylist) }.sortedBy { it.songKey }
+        val cache = graphMutex.withLock {
+            val prior = graphs[source]
+            val graph = prior?.takeIf { it.topology == topology && it.playlists == playlistsByTrack }?.graph
+                ?: ResonanceGraph(tracks, playlistsByTrack, events, nowMs)
+            val features = tracks.associate { track ->
+                track.songKey to (prior?.features?.get(track.songKey)?.takeIf { it.first == track }
+                    ?: (track to ResonanceFeatureSpace.encodeTrack(track)))
+            }
+            GraphCache(topology, playlistsByTrack, graph, features).also { graphs[source] = it }
+        }
+        val proximity = synchronized(cache.graph) {
+            cache.graph.updateBehavior(events, nowMs)
+            cache.graph.personalizedProximity((sessionKeys + listOfNotNull(seed?.songKey)).distinct(), nowMs)
+        }
+        val exposures = synchronized(impressions) { impressions.mapValues { it.value.exposure } }
+        return ResonanceRanker.rank(
+            seed, candidates, events, sessionKeys, excludedKeys, excludedArtists, playlistsByTrack,
+            bandit, discoveryIntensity, count, nowMs, cache.features.mapValues { it.value.second }, proximity,
+            excludedRecordings = excludedRecordings,
+            objective = objective, historicalWeights = profileWeights(source, nowMs),
+            exposures = exposures, recentPlayedKeys = recentPlayedKeys, upcomingKeys = upcomingKeys,
+            relatedKeys = relatedKeys
+        )
     }
 
     suspend fun recordPlaybackOutcome(
@@ -115,11 +198,11 @@ class ResonanceRepository @Inject constructor(
             priorRecentSkips = priorSkips
         )
         val origin = when {
-            recommended -> impressionOrigins[song.stableSongKey] ?: "AUTOPLAY"
+            recommended -> impression(song.stableSongKey)?.origin ?: "AUTOPLAY"
             else -> "MANUAL"
         }
         val ratio = if (totalDurationMs > 0L) (activePlaybackMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f) else 0f
-        val inserted = resonanceDao.insertEvent(
+        val inserted = insertEvent(
             ResonanceEventEntity(
                 songKey = song.stableSongKey,
                 source = if (song.isOnline) "ONLINE" else "OFFLINE",
@@ -138,13 +221,13 @@ class ResonanceRepository @Inject constructor(
                 notInterested = false,
                 reward = reward,
                 policyVersion = ResonanceRewardCalculator.POLICY_VERSION,
-                propensity = impressionPropensities[song.stableSongKey] ?: 1f,
+                propensity = impression(song.stableSongKey)?.breakdown?.propensity ?: 1f,
                 dedupeKey = dedupeToken
             )
         )
         // Update contextual bandit strictly on observed recommendation impressions (never manual picks)
-        if (inserted > 0L && recommended && outcome != PlaybackOutcome.INTERRUPTED && outcome != PlaybackOutcome.FAILURE) {
-            val ctx = impressionContexts[song.stableSongKey] ?: return@withContext
+        if (inserted > 0L && recommended && reward != 0f && outcome !in setOf(PlaybackOutcome.PAUSED, PlaybackOutcome.INTERRUPTED, PlaybackOutcome.FAILURE)) {
+            val ctx = impression(song.stableSongKey)?.context ?: return@withContext
             val b = bandit()
             b.update(ctx, reward)
             persistBandit(b, nowMs)
@@ -158,14 +241,15 @@ class ResonanceRepository @Inject constructor(
         notInterested: Boolean = false,
         voluntaryReplay: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
-        moreLikeThis: Boolean = false
+        moreLikeThis: Boolean = false,
+        manualSelection: Boolean = false
     ) = withContext(Dispatchers.IO) {
         if (notInterested) {
             preferences.excludeTrack(song.stableSongKey)
         }
         val prefs = preferences.read()
         if (!prefs.personalizationEnabled) return@withContext
-        val reward = ResonanceRewardCalculator.computeReward(
+        val reward = (ResonanceRewardCalculator.computeReward(
             activePlaybackMs = 0L,
             totalDurationMs = song.durationMs,
             outcome = PlaybackOutcome.EXPLICIT_FEEDBACK,
@@ -173,16 +257,18 @@ class ResonanceRepository @Inject constructor(
             playlistAdd = playlistAdd,
             voluntaryReplay = voluntaryReplay,
             notInterested = notInterested
-        ) + if (moreLikeThis && !notInterested) 3f else 0f
+        ) + (if (moreLikeThis && !notInterested) 3f else 0f) +
+            (if (manualSelection && !notInterested) .6f else 0f)).coerceIn(-6f, 8f)
         val kind = when {
             notInterested -> "not_interested"
             moreLikeThis -> "more_like_this"
             favourite -> "favourite"
             playlistAdd -> "playlist_add"
             voluntaryReplay -> "replay"
+            manualSelection -> "manual_selection"
             else -> "feedback"
         }
-        val inserted = resonanceDao.insertEvent(
+        val inserted = insertEvent(
             ResonanceEventEntity(
                 songKey = song.stableSongKey,
                 source = if (song.isOnline) "ONLINE" else "OFFLINE",
@@ -193,20 +279,20 @@ class ResonanceRepository @Inject constructor(
                 totalDurationMs = song.durationMs,
                 completionRatio = 0f,
                 outcome = PlaybackOutcome.EXPLICIT_FEEDBACK.name,
-                impression = impressionOrigins.containsKey(song.stableSongKey),
-                recommendedOrigin = impressionOrigins[song.stableSongKey] ?: "MANUAL",
+                impression = !manualSelection && impression(song.stableSongKey) != null,
+                recommendedOrigin = if (manualSelection) "MANUAL" else impression(song.stableSongKey)?.origin ?: "MANUAL",
                 favourite = favourite,
                 playlistAdd = playlistAdd,
                 voluntaryReplay = voluntaryReplay,
                 notInterested = notInterested,
                 reward = reward,
                 policyVersion = ResonanceRewardCalculator.POLICY_VERSION,
-                propensity = impressionPropensities[song.stableSongKey] ?: 1f,
+                propensity = impression(song.stableSongKey)?.breakdown?.propensity ?: 1f,
                 dedupeKey = "fb:$kind:${song.stableSongKey}:${nowMs / 5_000L}"
             )
         )
-        if (inserted > 0L && impressionContexts.containsKey(song.stableSongKey)) {
-            val ctx = impressionContexts[song.stableSongKey] ?: return@withContext
+        if (inserted > 0L && !manualSelection && impression(song.stableSongKey)?.context != null) {
+            val ctx = impression(song.stableSongKey)?.context ?: return@withContext
             val b = bandit()
             b.update(ctx, reward)
             persistBandit(b, nowMs)
@@ -219,7 +305,9 @@ class ResonanceRepository @Inject constructor(
         sessionKeys: List<String>,
         count: Int,
         nowMs: Long = System.currentTimeMillis(),
-        excludedRecordings: List<RecordingIdentity> = emptyList()
+        excludedRecordings: List<RecordingIdentity> = emptyList(),
+        recentPlayedKeys: Set<String> = emptySet(),
+        upcomingKeys: List<String> = emptyList()
     ): List<ResonanceRecommendation> = withContext(Dispatchers.Default) {
         val prefs = preferences.read()
         if (!prefs.personalizationEnabled || count <= 0) return@withContext emptyList()
@@ -229,13 +317,13 @@ class ResonanceRepository @Inject constructor(
         val playlistsByTrack = playlistDao.getPlaylistMemberships().groupBy { it.songKey }
             .mapValues { (_, memberships) -> memberships.map { it.playlistId.toString() }.toSet() }
         val playlistKeys = playlistsByTrack.keys
-        val events = resonanceDao.getRecentEvents(500).filter { it.source == "OFFLINE" }
+        val events = resonanceDao.getRecentEventsForSource("OFFLINE", 500)
         val seedMeta = ResonanceTrack.fromSong(anchor, inPlaylist = anchor.stableSongKey in playlistKeys)
         val candidateMetas = available.map { song ->
             ResonanceTrack.fromSong(song, inPlaylist = song.stableSongKey in playlistKeys)
         }
         val excludedArtists = prefs.excludedArtists.map(::catalogText).toSet()
-        val ranked = ResonanceRanker.rank(
+        val ranked = rankShared(
             seed = seedMeta,
             candidates = candidateMetas,
             events = events,
@@ -247,10 +335,13 @@ class ResonanceRepository @Inject constructor(
             discoveryIntensity = prefs.discoveryIntensity,
             count = count,
             nowMs = nowMs,
-            excludedRecordings = excludedRecordings
+            excludedRecordings = excludedRecordings,
+            recentPlayedKeys = recentPlayedKeys,
+            upcomingKeys = upcomingKeys
         )
+        val byKey = candidateMetas.associateBy { it.songKey }
         ranked.forEach { rec ->
-            val ctx = buildContextForSong(rec.breakdown, candidateMetas.first { it.songKey == rec.song.stableSongKey }, seedMeta)
+            val ctx = buildContextForSong(rec.breakdown, byKey.getValue(rec.song.stableSongKey), seedMeta)
             markImpression(rec.song.stableSongKey, "AUTOPLAY", rec.breakdown, ctx)
         }
         ranked
@@ -265,7 +356,11 @@ class ResonanceRepository @Inject constructor(
         count: Int,
         traitsFor: (Song) -> OnlineTrackTraits,
         nowMs: Long = System.currentTimeMillis(),
-        excludedRecordings: List<RecordingIdentity> = emptyList()
+        excludedRecordings: List<RecordingIdentity> = emptyList(),
+        recentPlayedKeys: Set<String> = emptySet(),
+        upcomingKeys: List<String> = emptyList(),
+        objective: RecommendationObjective = RecommendationObjective.AUTOPLAY,
+        relatedKeys: Set<String> = emptySet()
     ): List<ResonanceRecommendation> = withContext(Dispatchers.Default) {
         val prefs = preferences.read()
         if (!prefs.personalizationEnabled || candidates.isEmpty() || count <= 0) return@withContext emptyList()
@@ -276,7 +371,7 @@ class ResonanceRepository @Inject constructor(
                 playlistLookup.getOrPut(k) { HashSet() }.add(pl.id)
             }
         }
-        val events = resonanceDao.getRecentEvents(500).filter { it.source == "ONLINE" }
+        val events = resonanceDao.getRecentEventsForSource("ONLINE", 500)
         val seedTraits = traitsFor(seed)
         val seedMeta = ResonanceTrack.fromSong(
             seed.copy(isLiked = seed.stableSongKey in library.favourites),
@@ -287,10 +382,11 @@ class ResonanceRepository @Inject constructor(
             recordingOverride = seedTraits.recordingId
         )
         val favSet = library.favourites.toSet()
+        val historicalPlays = library.listening.groupBy { it.key }.mapValues { (_, entries) -> entries.sumOf { it.plays } }
         val candidateMetas = candidates.distinctBy(Song::stableSongKey).map { song ->
             val t = traitsFor(song)
             ResonanceTrack.fromSong(
-                song.copy(isLiked = song.stableSongKey in favSet),
+                song.copy(isLiked = song.stableSongKey in favSet, playCount = historicalPlays[song.stableSongKey] ?: song.playCount),
                 inPlaylist = song.stableSongKey in playlistLookup,
                 languageOverride = t.language,
                 genreOverride = t.genre,
@@ -299,7 +395,7 @@ class ResonanceRepository @Inject constructor(
             )
         }
         val excludedArtists = prefs.excludedArtists.map(::catalogText).toSet()
-        val ranked = ResonanceRanker.rank(
+        val ranked = rankShared(
             seed = seedMeta,
             candidates = candidateMetas,
             events = events,
@@ -311,12 +407,14 @@ class ResonanceRepository @Inject constructor(
             discoveryIntensity = prefs.discoveryIntensity,
             count = count,
             nowMs = nowMs,
-            excludedRecordings = excludedRecordings
+            excludedRecordings = excludedRecordings,
+            recentPlayedKeys = recentPlayedKeys,
+            upcomingKeys = upcomingKeys, objective = objective, relatedKeys = relatedKeys
         )
         ranked.forEach { rec ->
             val meta = candidateMetas.firstOrNull { it.songKey == rec.song.stableSongKey } ?: return@forEach
             val ctx = buildContextForSong(rec.breakdown, meta, seedMeta)
-            markImpression(rec.song.stableSongKey, "AUTOPLAY", rec.breakdown, ctx)
+            markImpression(rec.song.stableSongKey, objective.name, rec.breakdown, ctx)
         }
         ranked
     }
@@ -330,7 +428,7 @@ class ResonanceRepository @Inject constructor(
             val playlistsByTrack = playlistDao.getPlaylistMemberships().groupBy { it.songKey }
                 .mapValues { (_, memberships) -> memberships.map { it.playlistId.toString() }.toSet() }
             val playlistKeys = playlistsByTrack.keys
-            val events = resonanceDao.getRecentEvents(500).filter { it.source == "OFFLINE" }
+            val events = resonanceDao.getRecentEventsForSource("OFFLINE", 500)
             val metas = available.map { ResonanceTrack.fromSong(it, it.stableSongKey in playlistKeys) }
             val excludedArtists = prefs.excludedArtists.map(::catalogText).toSet()
             val lastPlayedMap = events.groupBy { it.songKey }.mapValues { (_, list) -> list.maxOf { it.timestampMs } }
@@ -338,23 +436,31 @@ class ResonanceRepository @Inject constructor(
                 compareByDescending<Song> { lastPlayedMap[it.stableSongKey] ?: 0L }.thenByDescending { it.isLiked }.thenByDescending { it.playCount }
             ).firstOrNull()?.let { s -> metas.firstOrNull { it.songKey == s.stableSongKey } }
 
-            val daySeed = LocalDate.now().toEpochDay()
             val b = bandit()
             val shelfList = ArrayList<ResonanceShelf>()
 
-            val dailyRecs = ResonanceRanker.rank(
+            val forYou = rankShared(seed, metas, events, events.take(6).asReversed().map { it.songKey },
+                prefs.excludedTracks, excludedArtists, playlistsByTrack, b, prefs.discoveryIntensity, 10, nowMs,
+                objective = RecommendationObjective.FOR_YOU)
+            if (forYou.isNotEmpty()) {
+                forYou.forEach { markImpression(it.song.stableSongKey, "FOR_YOU", it.breakdown) }
+                shelfList += ResonanceShelf("offline_for_you", "For You", "Your tastes and new discoveries",
+                    forYou.map { it.song }, forYou.associate { it.song.stableSongKey to it.breakdown })
+            }
+
+            val dailyRecs = rankShared(
                 seed = seed,
                 candidates = metas,
                 events = events,
-                sessionKeys = events.take(6).map { it.songKey },
-                excludedKeys = prefs.excludedTracks,
+                sessionKeys = events.take(6).asReversed().map { it.songKey },
+                excludedKeys = prefs.excludedTracks + forYou.map { it.song.stableSongKey },
                 excludedArtists = excludedArtists,
                 playlistsByTrack = playlistsByTrack,
                 bandit = b,
                 discoveryIntensity = prefs.discoveryIntensity,
                 count = 12,
-                nowMs = nowMs
-            ).shuffled(Random(daySeed))
+                nowMs = nowMs, objective = RecommendationObjective.DAILY_MIX
+            )
             if (dailyRecs.isNotEmpty()) {
                 dailyRecs.forEach { markImpression(it.song.stableSongKey, "DAILY_MIX", it.breakdown) }
                 shelfList += ResonanceShelf(
@@ -366,7 +472,7 @@ class ResonanceRepository @Inject constructor(
                 )
             }
 
-            val discoveryRecs = ResonanceRanker.rank(
+            val discoveryRecs = rankShared(
                 seed = seed,
                 candidates = metas,
                 events = events,
@@ -377,8 +483,8 @@ class ResonanceRepository @Inject constructor(
                 bandit = b,
                 discoveryIntensity = (prefs.discoveryIntensity + 0.35f).coerceAtMost(1f),
                 count = 10,
-                nowMs = nowMs
-            ).sortedBy { it.song.playCount }
+                nowMs = nowMs, objective = RecommendationObjective.DISCOVER
+            )
             if (discoveryRecs.isNotEmpty()) {
                 discoveryRecs.forEach { markImpression(it.song.stableSongKey, "DISCOVERY", it.breakdown) }
                 shelfList += ResonanceShelf(
@@ -403,18 +509,15 @@ class ResonanceRepository @Inject constructor(
                 )
             }
 
-            val recentKeys = events.take(8).mapTo(hashSetOf()) { it.songKey }
-            val rediscover = available.filter {
-                it.stableSongKey !in recentKeys && it.stableSongKey !in prefs.excludedTracks &&
-                    (it.playCount > 0 || it.isLiked)
-            }.sortedBy { lastPlayedMap[it.stableSongKey] ?: 0L }.take(10)
+            val rediscover = rankShared(
+                seed, metas, events, emptyList(), prefs.excludedTracks + events.take(8).map { it.songKey },
+                excludedArtists, playlistsByTrack, b, prefs.discoveryIntensity, 10, nowMs,
+                objective = RecommendationObjective.REDISCOVER
+            )
             if (rediscover.isNotEmpty()) {
-                shelfList += ResonanceShelf(
-                    id = "offline_rediscover",
-                    title = "Rediscover",
-                    subtitle = "Tracks you haven't played recently",
-                    songs = rediscover
-                )
+                rediscover.forEach { markImpression(it.song.stableSongKey, "REDISCOVER", it.breakdown) }
+                shelfList += ResonanceShelf("offline_rediscover", "Rediscover", "Tracks you haven't played recently",
+                    rediscover.map { it.song }, rediscover.associate { it.song.stableSongKey to it.breakdown })
             }
 
             // Artist mix from top credited artist if at least 2 tracks exist
@@ -429,7 +532,9 @@ class ResonanceRepository @Inject constructor(
                     id = "offline_artist_mix",
                     title = "$artistLabel Mix",
                     subtitle = "From your library",
-                    songs = topArtist.value.distinctBy(Song::stableSongKey).take(12)
+                    songs = rankShared(null, metas.filter { topArtist.key in it.artistKeys }, events, emptyList(),
+                        prefs.excludedTracks, excludedArtists, playlistsByTrack, b, prefs.discoveryIntensity,
+                        12, nowMs, objective = RecommendationObjective.DAILY_MIX).map { it.song }
                 )
             }
 
@@ -451,15 +556,16 @@ class ResonanceRepository @Inject constructor(
             .filter { it.isOnline && it.isAvailable && it.stableSongKey !in hiddenSet }
         if (pool.isEmpty()) return@withContext emptyList()
 
-        val events = resonanceDao.getRecentEvents(500).filter { it.source == "ONLINE" }
+        val events = resonanceDao.getRecentEventsForSource("ONLINE", 500)
         val playlistLookup = HashMap<String, MutableSet<String>>()
         for (pl in library.playlists) {
             for (k in pl.keys) playlistLookup.getOrPut(k) { HashSet() }.add(pl.id)
         }
+        val historicalPlays = library.listening.groupBy { it.key }.mapValues { (_, entries) -> entries.sumOf { it.plays } }
         val metas = pool.map { s ->
             val t = traitsFor(s)
             ResonanceTrack.fromSong(
-                s.copy(isLiked = s.stableSongKey in favSet),
+                s.copy(isLiked = s.stableSongKey in favSet, playCount = historicalPlays[s.stableSongKey] ?: s.playCount),
                 inPlaylist = s.stableSongKey in playlistLookup,
                 languageOverride = t.language,
                 genreOverride = t.genre,
@@ -473,18 +579,18 @@ class ResonanceRepository @Inject constructor(
         val b = bandit()
         val shelves = ArrayList<ResonanceShelf>()
 
-        val daily = ResonanceRanker.rank(
+        val daily = rankShared(
             seed = seedMeta,
             candidates = metas,
             events = events,
-            sessionKeys = library.recentTracks.take(6),
+            sessionKeys = library.recentTracks.take(6).asReversed(),
             excludedKeys = hiddenSet,
             excludedArtists = excludedArtists,
             playlistsByTrack = playlistLookup,
             bandit = b,
             discoveryIntensity = prefs.discoveryIntensity,
             count = 12,
-            nowMs = nowMs
+            nowMs = nowMs, objective = RecommendationObjective.DAILY_MIX
         )
         if (daily.isNotEmpty()) {
             daily.forEach { markImpression(it.song.stableSongKey, "DAILY_MIX", it.breakdown) }
@@ -497,7 +603,7 @@ class ResonanceRepository @Inject constructor(
             )
         }
 
-        val discovery = ResonanceRanker.rank(
+        val discovery = rankShared(
             seed = seedMeta,
             candidates = metas,
             events = events,
@@ -508,7 +614,7 @@ class ResonanceRepository @Inject constructor(
             bandit = b,
             discoveryIntensity = (prefs.discoveryIntensity + 0.35f).coerceAtMost(1f),
             count = 10,
-            nowMs = nowMs
+            nowMs = nowMs, objective = RecommendationObjective.DISCOVER
         )
         if (discovery.isNotEmpty()) {
             discovery.forEach { markImpression(it.song.stableSongKey, "DISCOVERY", it.breakdown) }
@@ -532,15 +638,15 @@ class ResonanceRepository @Inject constructor(
             shelves += ResonanceShelf("online_on_repeat", "On Repeat", "Your frequent online streams", onRepeat)
         }
 
-        val recentTop = library.recentTracks.take(5).toSet()
-        val rediscover = library.songs(
-            listeningByTrack.entries
-                .filter { it.key !in recentTop && it.key !in hiddenSet }
-                .sortedByDescending { it.value.sumOf { e -> e.listenedMs } }
-                .map { it.key }.take(10)
+        val rediscover = rankShared(
+            seedMeta, metas, events, emptyList(), hiddenSet + library.recentTracks.take(5),
+            excludedArtists, playlistLookup, b, prefs.discoveryIntensity, 10, nowMs,
+            objective = RecommendationObjective.REDISCOVER
         )
         if (rediscover.isNotEmpty()) {
-            shelves += ResonanceShelf("online_rediscover", "Rediscover", "Past favourites worth revisiting", rediscover)
+            rediscover.forEach { markImpression(it.song.stableSongKey, "REDISCOVER", it.breakdown) }
+            shelves += ResonanceShelf("online_rediscover", "Rediscover", "Past favourites worth revisiting",
+                rediscover.map { it.song }, rediscover.associate { it.song.stableSongKey to it.breakdown })
         }
 
         val byLang = metas.filter { it.languageKey.isNotEmpty() }.groupBy { it.languageKey }
@@ -551,7 +657,9 @@ class ResonanceRepository @Inject constructor(
                 id = "online_language_mix",
                 title = "$langLabel Mix",
                 subtitle = "Curated from your $langLabel listening",
-                songs = byLang.value.map { it.song }.take(12)
+                songs = rankShared(null, byLang.value, events, emptyList(), hiddenSet, excludedArtists,
+                    playlistLookup, b, prefs.discoveryIntensity, 12, nowMs,
+                    objective = RecommendationObjective.DAILY_MIX).map { it.song }
             )
         }
 
@@ -563,16 +671,31 @@ class ResonanceRepository @Inject constructor(
     suspend fun setPersonalizationEnabled(enabled: Boolean) = preferences.setPersonalizationEnabled(enabled)
     suspend fun setDiscoveryIntensity(intensity: Float) = preferences.setDiscoveryIntensity(intensity)
 
+    suspend fun clearListeningHistory() = withContext(Dispatchers.IO) {
+        banditMutex.withLock {
+            profileMutex.withLock {
+                resonanceDao.clearEvents()
+                profiles.clear()
+            }
+            resonanceDao.clearBanditState()
+            cachedBandit = ResonanceBandit()
+            synchronized(impressions) { impressions.clear() }
+            graphMutex.withLock { graphs.clear() }
+            _resetVersion.value++
+        }
+    }
+
     suspend fun resetPersonalization() = withContext(Dispatchers.IO) {
         banditMutex.withLock {
             cachedBandit = ResonanceBandit()
-            resonanceDao.clearEvents()
+            profileMutex.withLock {
+                resonanceDao.clearEvents()
+                profiles.clear()
+            }
             resonanceDao.clearBanditState()
             preferences.clearExclusions()
-            explanations.clear()
-            impressionContexts.clear()
-            impressionPropensities.clear()
-            impressionOrigins.clear()
+            synchronized(impressions) { impressions.clear() }
+            graphMutex.withLock { graphs.clear() }
             _resetVersion.value++
         }
     }

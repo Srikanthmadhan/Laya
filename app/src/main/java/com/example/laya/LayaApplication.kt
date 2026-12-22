@@ -7,12 +7,16 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.example.laya.playback.player.LayaDiagnostics
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.launch
 
 @HiltAndroidApp
 class LayaApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         LayaDiagnostics.startPersistence(this)
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { com.example.laya.update.UpdateScheduler.schedule(this@LayaApplication) }
+        }
     }
 
     override fun newImageLoader(): ImageLoader {

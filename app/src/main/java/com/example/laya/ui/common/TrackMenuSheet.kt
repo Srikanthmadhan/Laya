@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
@@ -69,7 +70,9 @@ fun TrackMenuSheet(
     onWhyThisSong: (() -> Unit)? = null,
     onNotInterested: (() -> Unit)? = null,
     onMoreLikeThis: (() -> Unit)? = null,
-    onRestoreRecommendation: (() -> Unit)? = null
+    onRestoreRecommendation: (() -> Unit)? = null,
+    onPlayNow: (() -> Unit)? = null,
+    onRadio: (() -> Unit)? = null
 ) {
     if (song == null) return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -120,6 +123,12 @@ fun TrackMenuSheet(
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 8.dp),
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+            )
+
+            if (onPlayNow != null && song.isAvailable) TrackMenuItem(
+                icon = Icons.Default.PlayArrow,
+                title = "Play Now",
+                onClick = { onPlayNow(); onDismiss() }
             )
 
             TrackMenuItem(
@@ -250,6 +259,12 @@ fun TrackMenuSheet(
                     }
                 )
             }
+
+            if (onRadio != null && song.isAvailable) TrackMenuItem(
+                icon = Icons.AutoMirrored.Filled.QueueMusic,
+                title = "Start song radio",
+                onClick = { onRadio(); onDismiss() }
+            )
 
             if (onMoreLikeThis != null) {
                 TrackMenuItem(

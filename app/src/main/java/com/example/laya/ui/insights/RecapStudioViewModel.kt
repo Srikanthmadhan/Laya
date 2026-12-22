@@ -59,19 +59,29 @@ class RecapStudioViewModel @Inject constructor(
     val statusMessage = _statusMessage.asStateFlow()
 
     private var computeJob: Job? = null
+    private val _pageIndex = MutableStateFlow(0)
+    val pageIndex = _pageIndex.asStateFlow()
+
+    fun selectPage(index: Int) { _pageIndex.value = index.coerceAtLeast(0) }
 
     init {
         recompute()
     }
 
-    fun initializeSource(initialSource: InsightsSourceFilter) {
-        if (_filter.value.source != initialSource) {
-            updateFilter { it.copy(source = initialSource) }
+    private var initialized = false
+    fun initializeSource(initialSource: InsightsSourceFilter, dates: Pair<LocalDate, LocalDate>? = null) {
+        if (initialized) return
+        initialized = true
+        updateFilter { filter ->
+            if (dates == null) filter.copy(source = initialSource)
+            else filter.copy(source = initialSource, range = com.example.laya.data.repository.RecapTimeRange.CUSTOM,
+                customStart = dates.first, customEnd = dates.second)
         }
     }
 
     fun updateFilter(transform: (RecapFilter) -> RecapFilter) {
         _filter.value = transform(_filter.value)
+        _pageIndex.value = 0
         recompute()
     }
 
@@ -106,7 +116,7 @@ class RecapStudioViewModel @Inject constructor(
                     val offlineEvents = insightsDao.getAllEventsInRange(0L, System.currentTimeMillis())
                     val onlineHours = database.onlineActivityDao().observeHours("0000-01-01", "9999-12-31").first()
                     val lib = onlineLibrary.settingsSnapshot()
-                    val localSongs = songDao.getAllLocalSongs().map { it.toDomain() }
+                    val localSongs = offlineEvents.map { it.songKey }.distinct().chunked(500).flatMap { songDao.getSongsByKeys(it) }.map { it.toDomain() }
                     val onlineSongs = lib.songs(lib.tracks.keys.toList())
                     val allSongsByKey = (localSongs + onlineSongs).associateBy(Song::stableSongKey)
 
@@ -146,105 +156,88 @@ class RecapStudioViewModel @Inject constructor(
             } catch (_: Exception) {
                 _statusMessage.value = "Could not load recap telemetry."
             } finally {
-                _loading.value = false
+                if (_filter.value == activeFilter) _loading.value = false
             }
         }
     }
 
-    fun savePngToGallery() {
-        val current = _recap.value ?: return
+    private fun selectedPage(data: LayaRecapData, style: RecapCustomization): RecapPage {
+        val pages = recapPages(data, style)
+        return pages[_pageIndex.value.coerceIn(pages.indices)]
+    }
+
+    private suspend fun render(data: LayaRecapData, style: RecapCustomization, page: RecapPage): android.graphics.Bitmap {
+        val artworks = RecapArtworkRenderer.loadArtworkBitmaps(context, data, style, page)
+        return RecapArtworkRenderer.renderPageBitmap(data, style, page, artworks)
+    }
+
+    fun savePngToGallery(allPages: Boolean = false) {
+        val data = _recap.value ?: return
+        if (_exporting.value || _loading.value) return
         val style = _customization.value
-        if (_exporting.value) return
+        val pages = if (allPages) recapPages(data, style) else listOf(selectedPage(data, style))
         _exporting.value = true
         viewModelScope.launch {
+            var saved = 0
             try {
                 withContext(Dispatchers.IO) {
-                    val bitmaps = RecapArtworkRenderer.loadArtworkBitmaps(context, current, style)
-                    val rendered = try {
-                        RecapArtworkRenderer.renderBitmap(current, style, bitmaps)
-                    } finally {
-                        bitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
-                    }
-                    try {
-                        val fileName = "laya-recap-${style.template.name.lowercase()}-${System.currentTimeMillis()}.png"
-                        RecapArtworkRenderer.exportToMediaStore(context, rendered, fileName)
-                    } finally {
-                        if (!rendered.isRecycled) rendered.recycle()
+                    val stamp = System.currentTimeMillis()
+                    for ((index, page) in pages.withIndex()) {
+                        val bitmap = render(data, style, page)
+                        try {
+                            RecapArtworkRenderer.exportToMediaStore(context, bitmap, "laya-recap-$stamp-${index + 1}.png")
+                            saved++
+                        } finally { bitmap.recycle() }
                     }
                 }
-                _statusMessage.value = "Saved PNG to Pictures/Laya Recaps."
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                _statusMessage.value = "Could not save Recap PNG."
-            } finally {
-                _exporting.value = false
-            }
+                _statusMessage.value = if (saved == 1) "Saved PNG to Pictures/Laya Recaps." else "Saved $saved recap pages to Pictures/Laya Recaps."
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { _statusMessage.value = "Saved $saved of ${pages.size} pages. Export failed." }
+            finally { _exporting.value = false }
         }
     }
 
     fun exportPngToUri(uri: Uri) {
-        val current = _recap.value ?: return
+        val data = _recap.value ?: return
+        if (_exporting.value || _loading.value) return
         val style = _customization.value
-        if (_exporting.value) return
+        val page = selectedPage(data, style)
         _exporting.value = true
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    val bitmaps = RecapArtworkRenderer.loadArtworkBitmaps(context, current, style)
-                    val rendered = try {
-                        RecapArtworkRenderer.renderBitmap(current, style, bitmaps)
-                    } finally {
-                        bitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
-                    }
+                    val bitmap = render(data, style, page)
                     try {
-                        context.contentResolver.openOutputStream(uri)?.use { stream ->
-                            check(rendered.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, stream))
+                        context.contentResolver.openOutputStream(uri, "wt")?.use {
+                            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
                         } ?: error("Output stream unavailable")
-                    } finally {
-                        if (!rendered.isRecycled) rendered.recycle()
-                    }
+                    } finally { bitmap.recycle() }
                 }
                 _statusMessage.value = "Recap PNG exported."
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                _statusMessage.value = "Failed to export Recap PNG."
-            } finally {
-                _exporting.value = false
-            }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { _statusMessage.value = "Failed to export Recap PNG." }
+            finally { _exporting.value = false }
         }
     }
 
     fun sharePng(onShareUri: (Uri) -> Unit) {
-        val current = _recap.value ?: return
+        val data = _recap.value ?: return
+        if (_exporting.value || _loading.value) return
         val style = _customization.value
-        if (_exporting.value) return
+        val page = selectedPage(data, style)
         _exporting.value = true
         viewModelScope.launch {
             try {
                 val uri = withContext(Dispatchers.IO) {
-                    val bitmaps = RecapArtworkRenderer.loadArtworkBitmaps(context, current, style)
-                    val rendered = try {
-                        RecapArtworkRenderer.renderBitmap(current, style, bitmaps)
-                    } finally {
-                        bitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
-                    }
+                    val bitmap = render(data, style, page)
                     try {
-                        val fileName = "laya-recap-${System.currentTimeMillis()}.png"
-                        RecapArtworkRenderer.writeShareCachePng(context, rendered, fileName)
-                    } finally {
-                        if (!rendered.isRecycled) rendered.recycle()
-                    }
+                        RecapArtworkRenderer.writeShareCachePng(context, bitmap, "laya-recap-${System.currentTimeMillis()}.png")
+                    } finally { bitmap.recycle() }
                 }
                 onShareUri(uri)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                _statusMessage.value = "Could not prepare Recap PNG for sharing."
-            } finally {
-                _exporting.value = false
-            }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { _statusMessage.value = "Could not prepare Recap PNG for sharing." }
+            finally { _exporting.value = false }
         }
     }
 }

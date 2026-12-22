@@ -17,6 +17,17 @@ data class LayaArtist(
     val isVerified: Boolean = false
 )
 
+data class ArtistCredit(val name: String, val id: String? = null, val artwork: String? = null, val role: String? = null)
+
+internal fun artistCreditName(name: String): String = java.text.Normalizer.normalize(name.trim(), java.text.Normalizer.Form.NFKC)
+    .lowercase(java.util.Locale.ROOT).replace(Regex("\\s+"), " ")
+
+internal fun uniqueArtistMatch(name: String, candidates: List<LayaArtist>): LayaArtist? =
+    candidates.filter { artistCreditName(it.name) == artistCreditName(name) }.distinctBy { it.id }.singleOrNull()
+
+internal fun parsedArtistCredits(song: Song): List<ArtistCredit> =
+    com.example.laya.domain.parser.ArtistCreditParser.parse(song.artist, song.title).map { ArtistCredit(it.name) }
+
 enum class ArtistDiscographyKind(val label: String) {
     ALBUMS("Albums"),
     SINGLES("Singles"),
@@ -69,6 +80,9 @@ internal class OnlineArtistCatalogue(
     nowMs: () -> Long = System::currentTimeMillis
 ) {
     private val cache = StreamingCache<Pair<String, ArtistSongSort>, LayaArtistProfile>(maxSize, ttlMs, nowMs)
+
+    fun cachedArtist(artistId: String): LayaArtist? =
+        ArtistSongSort.entries.firstNotNullOfOrNull { sort -> cache.get(artistId to sort)?.artist }
 
     suspend fun getOrFetch(
         artistId: String,
@@ -158,6 +172,7 @@ internal class OnlineArtistCatalogue(
     private fun parseArtistHeader(data: JsonObject, requestedId: String): LayaArtist? {
         val rawArtist = (data["artist"] as? JsonObject) ?: data
         val id = rawArtist.str("artistId") ?: rawArtist.str("id") ?: requestedId
+        if (id != requestedId) return null
         val name = decodeHtml(rawArtist.str("name") ?: rawArtist.str("title")).trim()
             .takeIf(String::isNotBlank) ?: return null
         val artwork = safeHttpsUrl(decodeHtml(rawArtist.str("image")))?.replace("150x150", "500x500")
@@ -313,6 +328,26 @@ internal class OnlineArtistCatalogue(
             }.distinctBy(Song::stableSongKey)
             val count = (more?.str("song_count") ?: data.str("list_count"))?.toIntOrNull()?.takeIf { it >= 0 } ?: songs.size
             return LayaCataloguePlaylist(id, title, subtitle, artwork, count, songs)
+        }
+
+        fun extractArtistCredits(raw: JsonObject): List<ArtistCredit> {
+            val map = (raw["more_info"] as? JsonObject)?.get("artistMap") as? JsonObject ?: return emptyList()
+            val credits = linkedMapOf<String, ArtistCredit>()
+            for (group in listOf("primary_artists", "featured_artists", "artists")) {
+                for (entry in (map[group] as? JsonArray).orEmpty()) {
+                    val obj = entry as? JsonObject ?: continue
+                    val name = decodeHtml(obj.str("name")).trim().takeIf(String::isNotBlank) ?: continue
+                    val id = obj.str("id")?.takeIf(::isValidProviderId)
+                    val key = id ?: "name:${artistCreditName(name)}"
+                    val role = decodeHtml(obj.str("role")).trim().takeIf(String::isNotBlank)
+                        ?: when (group) { "primary_artists" -> "Primary artist"; "featured_artists" -> "Featured artist"; else -> null }
+                    val artwork = safeHttpsUrl(decodeHtml(obj.str("image")))
+                    val prior = credits[key]
+                    credits[key] = ArtistCredit(name, id, prior?.artwork ?: artwork, prior?.role ?: role)
+                }
+            }
+            val identifiedNames = credits.values.filter { it.id != null }.map { artistCreditName(it.name) }.toSet()
+            return credits.values.filter { it.id != null || artistCreditName(it.name) !in identifiedNames }
         }
 
         fun extractPrimaryArtistRef(raw: JsonObject): Pair<String, String>? {

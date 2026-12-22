@@ -44,7 +44,7 @@ import com.example.laya.data.local.db.entity.SongEntity
         ResonanceEventEntity::class,
         ResonanceBanditEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 abstract class LayaDatabase : RoomDatabase() {

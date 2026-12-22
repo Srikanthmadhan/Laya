@@ -91,7 +91,7 @@ internal fun PlaylistInsightsPanel(
     Surface(Modifier.fillMaxSize().statusBarsPadding()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 1040.dp).fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp),
+            Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { if (filter != null) filter = null else onClose() }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")

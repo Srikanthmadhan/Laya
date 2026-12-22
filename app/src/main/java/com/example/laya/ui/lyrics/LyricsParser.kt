@@ -79,8 +79,7 @@ object LyricsParser {
         if (!isLrcFile) {
             // Plain text unsynced lyrics
             val plainLines = rawContent.lines()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
+                .filter { it.isNotBlank() }
                 .mapIndexed { index, text ->
                     LyricsLine(startMs = index * 1000L, text = text)
                 }
@@ -101,7 +100,7 @@ object LyricsParser {
         val parsedLines = mutableListOf<LyricsLine>()
 
         for (line in lines) {
-            val trimmed = line.trim()
+            val trimmed = line.trimStart()
             if (trimmed.isEmpty()) continue
 
             // Check for metadata tags [ti:], [ar:], etc.
@@ -132,7 +131,7 @@ object LyricsParser {
                 continue
             }
 
-            val textAfterTime = trimmed.substring(lastMatchEnd).trim()
+            val textAfterTime = trimmed.substring(lastMatchEnd)
 
             // Check for enhanced LRC word timestamps: <mm:ss.xx> word <mm:ss.xx> word
             val words = mutableListOf<LyricsWord>()
@@ -142,6 +141,7 @@ object LyricsParser {
             if (wordMatcher.find()) {
                 wordMatcher.reset()
                 val cleanSb = StringBuilder()
+                var previousEnd = 0
                 while (wordMatcher.find()) {
                     val wMin = wordMatcher.group(1)?.toLongOrNull() ?: 0L
                     val wSec = wordMatcher.group(2)?.toLongOrNull() ?: 0L
@@ -153,10 +153,11 @@ object LyricsParser {
                     }
                     val wStart = (wMin * 60 + wSec) * 1000L + wFrac
                     val wordText = wordMatcher.group(4)?.trim() ?: ""
-                    cleanSb.append(wordText).append(" ")
+                    cleanSb.append(textAfterTime, previousEnd, wordMatcher.start()).append(wordMatcher.group(4))
+                    previousEnd = wordMatcher.end()
                     words.add(LyricsWord(startMs = wStart, endMs = wStart + 400L, word = wordText))
                 }
-                cleanText = cleanSb.toString().trim()
+                cleanText = cleanSb.append(textAfterTime.substring(previousEnd)).toString()
             }
 
             for (ts in timestamps) {

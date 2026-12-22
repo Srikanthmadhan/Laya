@@ -9,6 +9,13 @@ import org.junit.Test
 class ArtistCreditParserTest {
 
     @Test
+    fun distinctTamilArtistsHaveDistinctLocalKeys() {
+        val credits = ArtistCreditParser.parse("\u0b85\u0ba9\u0bbf\u0bb0\u0bc1\u0ba4\u0bcd, \u0b85\u0ba9\u0bc1\u0bae\u0bbf\u0ba4\u0bbe")
+        assertEquals(2, credits.size)
+        assertEquals(2, credits.map { it.key }.distinct().size)
+    }
+
+    @Test
     fun testCommaSplitting() {
         val result = ArtistCreditParser.parse("Drake, 21 Savage")
         assertEquals(2, result.size)

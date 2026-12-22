@@ -42,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -95,7 +96,8 @@ fun SearchScreen(
     onFolderClick: (String) -> Unit,
     onTrackMoreClick: (Song) -> Unit,
     viewModel: SearchViewModel = hiltViewModel(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    rootReset: Int = 0
 ) {
     val query by viewModel.searchQuery.collectAsState()
     val categoryFilter by viewModel.categoryFilter.collectAsState()
@@ -121,6 +123,13 @@ fun SearchScreen(
     val pairedOffline = remember(pairedSongs) { pairedSongs.mapTo(hashSetOf()) { it.first.stableSongKey } }
     val pairedOnline = remember(pairedSongs) { pairedSongs.mapTo(hashSetOf()) { it.second.stableSongKey } }
     var selection by rememberSaveable { mutableStateOf<String?>(null) }
+    var handledReset by rememberSaveable { mutableStateOf(rootReset) }
+    LaunchedEffect(rootReset) {
+        if (handledReset != rootReset) {
+            handledReset = rootReset
+            selection = null
+        }
+    }
     var artistSongQuery by rememberSaveable(selection) { mutableStateOf("") }
     var showAllTopSongs by rememberSaveable(selection) { mutableStateOf(false) }
     var discographyFilter by rememberSaveable(selection) { mutableStateOf<ArtistDiscographyKind?>(null) }

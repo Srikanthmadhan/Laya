@@ -20,6 +20,27 @@ import java.time.ZoneId
 
 class LayaRecapEngineTest {
 
+    @Test
+    fun customRankingsAndPagesKeepEverySelectedRow() {
+        val day = LocalDate.of(2026, 12, 18)
+        val songs = (1..25).map { i -> Song(title = "Song $i", artist = "Artist $i", album = "Album $i", storedKey = "local:$i", durationMs = 180000) }
+        val events = songs.mapIndexed { i, song -> PlayEventEntity(id = (i + 1).toLong(), songKey = song.stableSongKey, songTitle = song.title,
+            artist = song.artist, startTimeMs = day.atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli(), listenedMs = 60000,
+            durationMs = 180000, isCompleted = false, isSkipped = false, isOnline = false) }
+        val data = calculateLayaRecap(RecapFilter(range = RecapTimeRange.TODAY, rankingLimit = 20,
+            rankingLimits = mapOf(com.example.laya.data.repository.RecapRanking.ARTISTS to 15)), events, emptyList(), emptyList(),
+            songs.associateBy(Song::stableSongKey), emptyList(), day, ZoneId.of("UTC"))
+        assertEquals(20, data.topSongs.size)
+        assertEquals(15, data.topArtists.size)
+        assertEquals(25, data.qualifiedPlayCount)
+        val style = com.example.laya.ui.insights.RecapCustomization(includedStats = setOf(com.example.laya.ui.insights.RecapStatSection.TOP_SONGS,
+            com.example.laya.ui.insights.RecapStatSection.TOP_ARTISTS))
+        val pages = com.example.laya.ui.insights.recapPages(data, style)
+        assertEquals(35, pages.sumOf { it.rows.size })
+        assertTrue(pages.all { it.rows.size <= 9 })
+        assertEquals(20, data.newlyDiscoveredArtists.size)
+    }
+
     private val zone: ZoneId = ZoneId.of("Asia/Kolkata")
     private val today: LocalDate = LocalDate.of(2026, 12, 18)
 
@@ -162,5 +183,77 @@ class LayaRecapEngineTest {
         assertEquals(1, custom.uniqueSongs)
         assertEquals(customStart, custom.startDay)
         assertEquals(customEnd, custom.endDay)
+    }
+
+    @Test
+    fun expandedRecapCategoriesAndIndependentLimitsGeneratePaginatedPages() {
+        val start = LocalDate.of(2026, 11, 20)
+        val end = LocalDate.of(2026, 12, 18)
+        val songs = (1..12).map { idx ->
+            Song(
+                title = "Track $idx",
+                artist = "Artist $idx",
+                album = "Album ${(idx - 1) % 6 + 1}",
+                storedKey = "local:exp-$idx",
+                durationMs = 200_000L,
+                catalogueLanguage = if (idx % 2 == 0) "Tamil" else "English",
+                genre = if (idx % 3 == 0) "Jazz" else "Indie"
+            )
+        }
+        val events = songs.mapIndexed { idx, song ->
+            PlayEventEntity(
+                id = idx + 1L,
+                songKey = song.stableSongKey,
+                songTitle = song.title,
+                artist = song.artist,
+                startTimeMs = msOn(if (idx < 6) start else end, 9 + (idx % 4)),
+                listenedMs = (12L - idx) * 20_000L,
+                durationMs = 200_000L,
+                isCompleted = idx < 4,
+                isSkipped = idx >= 9,
+                isOnline = idx % 2 == 0
+            )
+        }
+        val filter = RecapFilter(
+            range = RecapTimeRange.CUSTOM,
+            customStart = start,
+            customEnd = end,
+            rankingLimit = 5,
+            rankingLimits = mapOf(
+                com.example.laya.data.repository.RecapRanking.SONGS to 10,
+                com.example.laya.data.repository.RecapRanking.ARTISTS to 7,
+                com.example.laya.data.repository.RecapRanking.ALBUMS to 4
+            )
+        )
+        val recap = calculateLayaRecap(
+            filter = filter,
+            offlineEvents = events,
+            onlineHours = emptyList(),
+            legacyOnlineListening = emptyList(),
+            songsByKey = songs.associateBy(Song::stableSongKey),
+            playlists = emptyList(),
+            today = end,
+            zone = zone
+        )
+        assertEquals(10, recap.topSongs.size)
+        assertEquals(7, recap.topArtists.size)
+        assertEquals(4, recap.topAlbums.size)
+        assertTrue(recap.timeline.mapTo(mutableSetOf()) { java.time.YearMonth.from(it.day) }.size >= 2)
+        assertTrue(recap.hourlyListening.isNotEmpty())
+        assertTrue(recap.mostSkippedTracks.isNotEmpty())
+        assertTrue(recap.offlineListeningMs > 0 && recap.onlineListeningMs > 0)
+
+        val style = com.example.laya.ui.insights.RecapCustomization(
+            includedStats = com.example.laya.ui.insights.recapStatSections.toSet()
+        )
+        val pages = com.example.laya.ui.insights.recapPages(recap, style)
+        assertTrue(pages.first().cover)
+        assertTrue(pages.any { it.title.startsWith("Top songs") })
+        assertTrue(pages.any { it.title.startsWith("Top artists") })
+        assertTrue(pages.any { it.title.startsWith("Top albums") })
+        assertTrue(pages.any { it.title.startsWith("Newly discovered artists") })
+        assertTrue(pages.any { it.title.startsWith("Peak listening hours") })
+        assertTrue(pages.any { it.title.startsWith("Monthly trends") })
+        assertTrue(pages.any { it.title.startsWith("Daily trends") })
     }
 }

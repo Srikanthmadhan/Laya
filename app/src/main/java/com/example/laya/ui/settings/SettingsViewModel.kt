@@ -125,9 +125,27 @@ class SettingsViewModel @Inject constructor(
     fun setReducedMotion(enabled: Boolean) = viewModelScope.launch { preferenceManager.setReducedMotion(enabled) }
     fun setPlayerLayout(layout: PlayerLayout) = viewModelScope.launch { preferenceManager.setPlayerLayout(layout) }
     fun setAnimatedArtwork(enabled: Boolean) = viewModelScope.launch { preferenceManager.setAnimatedArtwork(enabled) }
+    fun setSongListSwipeActions(enabled: Boolean) = viewModelScope.launch { preferenceManager.setSongListSwipeActions(enabled) }
     fun setGestureArtworkSwipe(enabled: Boolean) = viewModelScope.launch { preferenceManager.setGestureArtworkSwipe(enabled) }
     fun setGestureDoubleTapLike(enabled: Boolean) = viewModelScope.launch { preferenceManager.setGestureDoubleTapLike(enabled) }
     fun setMinDurationSec(sec: Int) = viewModelScope.launch { preferenceManager.setMinDurationSec(sec) }
+    fun setBackgroundStyle(value: String) = viewModelScope.launch { preferenceManager.setBackgroundStyle(value) }
+    fun setEffectsDisabled(value: Boolean) = viewModelScope.launch { preferenceManager.setEffectsDisabled(value) }
+    fun setActiveScaling(value: Boolean) = viewModelScope.launch { preferenceManager.setActiveScaling(value) }
+    fun setPlayerAccent(value: String) = viewModelScope.launch { preferenceManager.setPlayerAccent(value) }
+    fun setProgressStyle(value: String) = viewModelScope.launch { preferenceManager.setProgressStyle(value) }
+    fun setProgressThickness(value: Int) = viewModelScope.launch { preferenceManager.setProgressThickness(value) }
+    fun setSeekHandle(value: Boolean) = viewModelScope.launch { preferenceManager.setSeekHandle(value) }
+    fun setRemainingTime(value: Boolean) = viewModelScope.launch { preferenceManager.setRemainingTime(value) }
+    fun setFocusOpacity(position: com.example.laya.data.local.preferences.FocusPosition, value: Float) =
+        viewModelScope.launch { preferenceManager.setFocusOpacity(position, value) }
+    fun setFocusBlur(position: com.example.laya.data.local.preferences.FocusPosition, value: Float) =
+        viewModelScope.launch { preferenceManager.setFocusBlur(position, value) }
+    fun resetFocusAppearance() = viewModelScope.launch { preferenceManager.resetFocusAppearance() }
+    fun setWaveMotion(value: Boolean) = viewModelScope.launch { preferenceManager.setWaveMotion(value) }
+    fun setDepthBlur(value: Boolean) = viewModelScope.launch { preferenceManager.setDepthBlur(value) }
+    fun setLyricSize(value: Int) = viewModelScope.launch { preferenceManager.setLyricSize(value) }
+    fun setProgressiveLyrics(enabled: Boolean) = viewModelScope.launch { preferenceManager.setProgressiveLyrics(enabled) }
     fun setAutoLyricsEnabled(enabled: Boolean) = viewModelScope.launch {
         preferenceManager.setAutoLyricsEnabled(enabled)
     }

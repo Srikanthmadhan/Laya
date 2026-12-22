@@ -30,14 +30,19 @@ sealed class BottomTab(
     }
 }
 
+internal fun recommendationAlbumRoute(song: com.example.laya.domain.model.Song): String =
+    if (song.isOnline) NavRoute.OnlineCollection.createRoute("ALBUM",
+        song.catalogueAlbumId?.let { "album:$it" } ?: "album-track:${song.stableSongKey}", song.stableSongKey)
+    else NavRoute.AlbumDetail.createRoute(com.example.laya.domain.model.Album.generateKey(song.albumId, song.album, song.artist), song.stableSongKey)
+
 sealed class NavRoute(val route: String) {
     data object LegacyOnline : NavRoute("tab_online")
     data object OnlineLibrary : NavRoute("online-library")
     data object OnlinePlaylist : NavRoute("online-playlist/{playlistId}") {
         fun createRoute(id: String) = "online-playlist/${Uri.encode(id)}"
     }
-    data object OnlineCollection : NavRoute("online-collection/{kind}/{collectionKey}") {
-        fun createRoute(kind: String, key: String) = "online-collection/$kind/${Uri.encode(key)}"
+    data object OnlineCollection : NavRoute("online-collection/{kind}/{collectionKey}?highlight={highlight}") {
+        fun createRoute(kind: String, key: String, highlight: String? = null) = "online-collection/$kind/${Uri.encode(key)}" + (highlight?.let { "?highlight=${Uri.encode(it)}" } ?: "")
     }
     data object Settings : NavRoute("settings")
     data object SoundStudio : NavRoute("sound_studio")
@@ -47,8 +52,8 @@ sealed class NavRoute(val route: String) {
     data object Duplicates : NavRoute("duplicates")
     data object IconAudit : NavRoute("icon_audit")
 
-    data object AlbumDetail : NavRoute("album/{albumKey}") {
-        fun createRoute(albumKey: String) = "album/${URLEncoder.encode(albumKey, "UTF-8")}"
+    data object AlbumDetail : NavRoute("album/{albumKey}?highlight={highlight}") {
+        fun createRoute(albumKey: String, highlight: String? = null) = "album/${URLEncoder.encode(albumKey, "UTF-8")}" + (highlight?.let { "?highlight=${Uri.encode(it)}" } ?: "")
     }
 
     data object ArtistDetail : NavRoute("artist/{artistKey}") {

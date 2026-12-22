@@ -336,7 +336,7 @@ internal fun LazyListScope.artistProfileContent(
                     modifier = Modifier.fillMaxWidth()
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(ArtistSongSort.entries) { option ->
+                    items(ArtistSongSort.entries, key = { it.name }) { option ->
                         FilterChip(
                             selected = controller.state.sort == option,
                             onClick = { controller.changeSort(option) },
@@ -390,16 +390,16 @@ internal fun LazyListScope.artistProfileContent(
                 Text("Discography", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 if (availableKinds.size > 1) {
                     LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item {
+                        item(key = "disc-all") {
                             FilterChip(selected = activeFilter == null, onClick = { onDiscographyFilterChange(null) }, label = { Text("All (${discography.size})") })
                         }
-                        items(availableKinds) { kind ->
+                        items(availableKinds, key = { it.name }) { kind ->
                             FilterChip(selected = activeFilter == kind, onClick = { onDiscographyFilterChange(kind) }, label = { Text(kind.label) })
                         }
                     }
                 }
                 LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(visibleReleases, key = { it.album.id }) { release ->
+                    itemsIndexed(visibleReleases, key = { index, release -> "${release.album.id}-$index" }) { _, release ->
                         Surface(
                             onClick = { onOpenAlbum(release.album) },
                             shape = RoundedCornerShape(12.dp),

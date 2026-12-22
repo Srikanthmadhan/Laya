@@ -23,7 +23,9 @@ internal fun listeningHours(
         val next = minOf(endMs, boundary.coerceAtLeast(cursor + 1))
         val elapsed = next - cursor
         add(OnlineHour(local.toLocalDate().toString(), local.hour, key,
-            listenedMs = elapsed, estimatedBytes = bitrate?.let { elapsed * it / 8 } ?: 0L))
+            listenedMs = elapsed, estimatedBytes = bitrate?.let { elapsed * it / 8 } ?: 0L,
+            downloadedMs = if (bitrate == 0) elapsed else 0L,
+            streamedMs = if (bitrate != null && bitrate > 0) elapsed else 0L))
         cursor = next
     }
 }

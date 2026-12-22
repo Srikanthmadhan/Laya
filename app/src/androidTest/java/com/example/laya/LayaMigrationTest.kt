@@ -21,7 +21,7 @@ class LayaMigrationTest {
     fun existingVersionsRetainUserDataAndRemoveOnlyInvalidPlaylistOwners() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        for (version in 1..6) {
+        for (version in 1..7) {
             val schema = instrumentation.context.assets
                 .open("com.example.laya.data.local.db.LayaDatabase/${if (version >= 4) version else 3}.json")
                 .bufferedReader().use { JSONObject(it.readText()).getJSONObject("database") }
@@ -46,7 +46,7 @@ class LayaMigrationTest {
                     legacy.execSQL("INSERT INTO playlists VALUES (1, 'List', 0, 0, NULL, NULL, 0)")
                     legacy.execSQL("INSERT INTO playlist_songs VALUES (1, 'track', 0)")
                     if (version < 4) legacy.execSQL("INSERT INTO playlist_songs VALUES (99, 'track', 0)")
-                    legacy.execSQL("INSERT INTO lyrics VALUES ('track', 'Manually added lyrics', 0, 100, '[]', 0)")
+                    legacy.execSQL("INSERT INTO lyrics VALUES ('track', 'Manually added lyrics', 0, 100, '[]', 0" + if (version >= 7) ", 'MANUAL', 0, 0, '', '')" else ")")
                     legacy.execSQL("INSERT INTO play_events (id, songKey, songTitle, artist, startTimeMs, listenedMs, durationMs, isCompleted, isSkipped, isOnline) VALUES (1, 'track', 'Song', 'Artist', 1000, 900, 1234, 1, 0, 0)")
                     if (version >= 5) {
                         legacy.execSQL("""INSERT INTO online_state VALUES ('library', '{"listening":[{"day":"2026-12-01","key":"jiosaavn:archive","listenedMs":60000}]}')""")
@@ -78,7 +78,7 @@ class LayaMigrationTest {
                     .addMigrations(
                         DatabaseModule.MIGRATION_1_2, DatabaseModule.MIGRATION_2_3,
                         DatabaseModule.MIGRATION_3_4, DatabaseModule.MIGRATION_4_5,
-                        DatabaseModule.MIGRATION_5_6, DatabaseModule.MIGRATION_6_7
+                        DatabaseModule.MIGRATION_5_6, DatabaseModule.MIGRATION_6_7, DatabaseModule.MIGRATION_7_8
                     )
                     .build()
                 try {
@@ -121,7 +121,7 @@ class LayaMigrationTest {
             if (version < 3 && table == "missing_artwork") continue
             if (version < 5 && table == "online_state") continue
             if (version < 6 && table == "online_hours") continue
-            if (table in setOf("resonance_events", "resonance_bandit_state")) continue
+            if (version < 7 && table in setOf("resonance_events", "resonance_bandit_state")) continue
             if (version == 1 && table in setOf("queue_items", "queue_state")) continue
 
             db.execSQL(entry.getString("createSql").replace("\${TABLE_NAME}", table))

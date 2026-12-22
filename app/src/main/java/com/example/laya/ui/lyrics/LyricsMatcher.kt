@@ -75,9 +75,13 @@ object LyricsMatcher {
         return titleScore + 25 + durationScore + albumScore + syncBonus
     }
 
+    fun hasValidSync(record: LrcLibRecord): Boolean = record.syncedLyrics?.let { raw ->
+        LyricsParser.parse("candidate", raw, true).let { it.isSynced && it.lines.any { line -> line.text.isNotBlank() } }
+    } == true
+
     fun selectBest(song: Song, candidates: List<LrcLibRecord>): LrcLibRecord? =
         candidates.mapNotNull { cand -> scoreCandidate(song, cand)?.let { cand to it } }
-            .maxByOrNull { it.second }
+            .maxWithOrNull(compareBy<Pair<LrcLibRecord, Int>> { hasValidSync(it.first) }.thenBy { it.second })
             ?.first
 
     fun rankForManualChoice(song: Song, candidates: List<LrcLibRecord>): List<LrcLibRecord> =

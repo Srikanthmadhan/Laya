@@ -1,6 +1,7 @@
 package com.example.laya.data.local.db.entity
 
 import androidx.room.Entity
+import androidx.room.ColumnInfo
 import androidx.room.Index
 
 @Entity(tableName = "online_hours", primaryKeys = ["day", "hour", "trackKey"], indices = [Index("trackKey")])
@@ -19,7 +20,9 @@ data class OnlineHour(
     val recommendedPlays: Int = 0,
     val recommendedSkips: Int = 0,
     val recommendedCompletions: Int = 0,
-    val recommendedFavourites: Int = 0
+    val recommendedFavourites: Int = 0,
+    @ColumnInfo(defaultValue = "0") val streamedMs: Long = 0,
+    @ColumnInfo(defaultValue = "0") val downloadedMs: Long = 0
 ) {
     operator fun plus(delta: OnlineHour) = copy(
         listenedMs = listenedMs + delta.listenedMs,
@@ -33,6 +36,8 @@ data class OnlineHour(
         recommendedPlays = recommendedPlays + delta.recommendedPlays,
         recommendedSkips = recommendedSkips + delta.recommendedSkips,
         recommendedCompletions = recommendedCompletions + delta.recommendedCompletions,
-        recommendedFavourites = recommendedFavourites + delta.recommendedFavourites
+        recommendedFavourites = recommendedFavourites + delta.recommendedFavourites,
+        streamedMs = streamedMs + delta.streamedMs,
+        downloadedMs = downloadedMs + delta.downloadedMs
     )
 }

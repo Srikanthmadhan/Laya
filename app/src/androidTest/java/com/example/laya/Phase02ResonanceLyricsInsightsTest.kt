@@ -12,6 +12,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -34,23 +35,26 @@ class Phase02ResonanceLyricsInsightsTest {
     @Test
     fun insightsThreeWayFilterAndSettingsResonanceControlsWork() {
         compose.onNode(tab and hasText("Insights")).performClick()
-        compose.onNode(hasText("Offline") and hasClickAction()).assertIsDisplayed()
-        compose.onNode(hasText("Online") and hasClickAction()).assertIsDisplayed()
-        compose.onNode(hasText("All listening") and hasClickAction()).performClick()
+        compose.waitUntil(10_000) { runCatching { compose.onNodeWithTag("insights-source-BOTH").assertIsDisplayed(); true }.getOrDefault(false) }
+        compose.onNodeWithTag("insights-source-OFFLINE").assertIsDisplayed()
+        compose.onNodeWithTag("insights-source-ONLINE").assertIsDisplayed()
+        compose.onNodeWithTag("insights-source-BOTH").performClick()
         compose.onNodeWithText("Unified Insights").assertIsDisplayed()
         compose.waitUntil(10_000) {
             runCatching {
-                compose.onNodeWithText("Export analytics").assertIsEnabled()
+                compose.onNodeWithText("Export").assertIsEnabled()
                 true
             }.getOrDefault(false)
         }
-        compose.onNodeWithText("Export analytics").performClick()
+        compose.onNodeWithText("Export").performClick()
         compose.onNodeWithText("Export listening analytics").assertIsDisplayed()
         compose.onNodeWithText("Date range (inclusive)").assertIsDisplayed()
         compose.onNodeWithText("Cancel").performClick()
 
         compose.onNode(tab and hasText("Home")).performClick()
         compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNode(hasScrollToNodeAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("Resonance"))
+        compose.onNodeWithText("Resonance").performClick()
         compose.onNode(
             hasScrollToNodeAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
         ).performScrollToNode(hasText("Reset personalization"))

@@ -12,7 +12,7 @@ data class ParsedArtist(
         fun generateKey(name: String): String {
             val normalized = Normalizer.normalize(name, Normalizer.Form.NFKC)
             val clean = normalized.lowercase(Locale.ROOT)
-                .replace(Regex("[^\\p{Alnum}]+"), "_")
+                .replace(Regex("[^\\p{L}\\p{N}\\p{M}]+"), "_")
                 .trim('_')
             return clean.ifEmpty { "unknown_artist" }
         }

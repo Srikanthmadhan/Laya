@@ -124,12 +124,17 @@ internal object InsightsExports {
                 metric(AnalyticsSection.OVERVIEW, "Unique songs", report.uniqueTracks.toString())
                 metric(AnalyticsSection.OVERVIEW, "Unique artists", report.uniqueArtists.toString())
                 metric(AnalyticsSection.OVERVIEW, "Unique albums", report.uniqueAlbums.toString())
+                metric(AnalyticsSection.OVERVIEW, "Current streak", "${report.currentStreakDays} days")
+                metric(AnalyticsSection.OVERVIEW, "New songs", report.firstTimeTracks.toString())
+                metric(AnalyticsSection.OVERVIEW, "New artists", report.newArtists.size.toString())
+                metric(AnalyticsSection.OVERVIEW, "Frequently replayed songs", report.repeatedTracks.toString())
                 metric(AnalyticsSection.OVERVIEW, "Longest streak", "${report.longestStreakDays} days")
                 metric(AnalyticsSection.OVERVIEW, "Completion rate", percent(report.completionRate))
                 metric(AnalyticsSection.OVERVIEW, "Skip rate", percent(report.skipRate))
                 add(AnalyticsExportRow("Overview", "Streamed", listenedMs = report.transportSplit.streamedMs))
                 add(AnalyticsExportRow("Overview", "Local", listenedMs = report.transportSplit.localMs))
                 add(AnalyticsExportRow("Overview", "Downloaded", listenedMs = report.transportSplit.downloadedMs))
+                if (report.transportSplit.unknownMs > 0) add(AnalyticsExportRow("Overview", "Unknown transport", listenedMs = report.transportSplit.unknownMs))
             }
             for ((section, ranked) in listOf(
                 AnalyticsSection.TRACKS to report.topTracks,
@@ -147,7 +152,7 @@ internal object InsightsExports {
             if (AnalyticsSection.LANGUAGES in options.sections) report.knownLanguages.entries.sortedByDescending { it.value }
                 .forEach { add(AnalyticsExportRow("Languages", it.key, listenedMs = it.value)) }
             if (AnalyticsSection.DAILY in options.sections) report.dailyTrend.forEach {
-                add(AnalyticsExportRow("Daily listening", it.day.toString(), "Offline: ${minutes(it.offlineMs)}; Online: ${minutes(it.onlineMs)}", it.totalMs))
+                add(AnalyticsExportRow("Daily listening", it.day.toString(), "Offline: ${minutes(it.offlineMs)}; Online: ${minutes(it.onlineMs)}", it.totalMs, it.plays))
             }
             if (AnalyticsSection.RECOMMENDATIONS in options.sections) {
                 val rec = report.recommendationSummary

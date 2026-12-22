@@ -63,17 +63,22 @@ class Phase03SoundStudioTest {
         }
         compose.waitForIdle()
         compose.onNodeWithTag("settings-search").performTextInput("Downloads")
+        compose.onNodeWithText("Wi-Fi only downloads").performClick()
         compose.waitUntil(3_000) {
             compose.onAllNodesWithTag("settings-downloads-section").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithTag("settings-downloads-section").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
 
         compose.onNodeWithTag("settings-search").performTextClearance()
         compose.onNodeWithTag("settings-search").performTextInput("Lyrics")
+        compose.onNodeWithText("Auto-fetch Synced Lyrics (LRCLIB)").performClick()
         compose.onNodeWithText("Auto-fetch Synced Lyrics (LRCLIB)").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
 
         compose.onNodeWithTag("settings-search").performTextClearance()
         compose.onNodeWithTag("settings-search").performTextInput("Diagnostics")
+        compose.onNodeWithText("Diagnostics").performClick()
         compose.onNodeWithText("Export Diagnostics").assertIsDisplayed()
 
         runBlocking {
@@ -84,6 +89,7 @@ class Phase03SoundStudioTest {
     @Test
     fun soundStudioPresetsRouteProfilesAndBypassPersistAcrossRecreation() {
         compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithText("Audio & Playback").performClick()
         compose.onNode(
             hasScrollToNodeAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
         ).performScrollToNode(hasText("Sound Studio"))

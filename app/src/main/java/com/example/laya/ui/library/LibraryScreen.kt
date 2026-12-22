@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -59,6 +60,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalConfiguration
+
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -118,7 +121,8 @@ internal fun LibraryScreen(
     val showLocal = source != LibrarySource.ONLINE
     val showOnline = source != LibrarySource.OFFLINE
     val supportedSorts = when (selectedTab) {
-        LibraryTab.SONGS, LibraryTab.FAVOURITES, LibraryTab.DOWNLOADS -> LibrarySort.entries
+        LibraryTab.SONGS -> if (source == LibrarySource.OFFLINE) LibrarySort.entries else LibrarySort.entries.filterNot { it == LibrarySort.TITLE_DESC }
+        LibraryTab.FAVOURITES, LibraryTab.DOWNLOADS -> LibrarySort.entries.filterNot { it == LibrarySort.TITLE_DESC }
         LibraryTab.ALBUMS -> listOf(LibrarySort.TITLE, LibrarySort.ARTIST)
         LibraryTab.PLAYLISTS -> listOf(LibrarySort.TITLE, LibrarySort.DATE_ADDED)
         LibraryTab.ARTISTS, LibraryTab.GENRES, LibraryTab.FOLDERS -> listOf(LibrarySort.TITLE)
@@ -146,13 +150,17 @@ internal fun LibraryScreen(
         onlineArtists.sortedBy { it.title.lowercase() }
     }
     val downloadKeys = remember(downloads) { downloads.mapTo(hashSetOf(), Song::stableSongKey) }
-    val combinedSongs = remember(songs, onlineSongs, source, sortOrder, downloadKeys, online.listening) {
+    val locale = LocalConfiguration.current.locales[0] ?: java.util.Locale.ROOT
+    val combinedSongs = remember(songs, onlineSongs, source, selectedTab, displayedSort, downloadKeys, online.listening, locale) {
         val visible = songs.filter { song ->
             val downloaded = song.stableSongKey in downloadKeys
             (downloaded && showOnline) || (!downloaded && showLocal)
         } + if (showOnline) onlineSongs else emptyList()
-        when (sortOrder) {
-            LibrarySort.TITLE -> visible.sortedBy { it.title.lowercase() }
+        when (displayedSort) {
+            LibrarySort.TITLE -> if (source == LibrarySource.OFFLINE && selectedTab == LibraryTab.SONGS)
+                sortAlphabeticalSongs(visible, locale, descending = false)
+            else visible.sortedBy { it.title.lowercase() }
+            LibrarySort.TITLE_DESC -> sortAlphabeticalSongs(visible, locale, descending = true)
             LibrarySort.ARTIST -> visible.sortedBy { it.artist.lowercase() }
             LibrarySort.DATE_ADDED -> visible.sortedByDescending(Song::dateAdded)
             LibrarySort.PLAY_COUNT -> {
@@ -329,18 +337,35 @@ internal fun LibraryScreen(
                             onButtonClick = { viewModel.rescanLibrary() }
                         )
                     } else {
-                        LazyColumn(contentPadding = PaddingValues(bottom = 120.dp)) {
-                            if (items.isEmpty()) item {
-                                Text(if (selectedTab == LibraryTab.FAVOURITES) "No favourites yet" else "No saved online songs",
-                                    Modifier.padding(20.dp))
-                            }
-                            items(items, key = { "${it.isOnline}:${it.stableSongKey}" }) { song ->
-                                if (song.isOnline) {
-                                    OnlineLibraryTrack(song, onSongClick, viewModel)
-                                } else {
-                                    TrackRow(song, isCurrentSong = false, isPlaying = false,
-                                        onClick = { onSongClick(song) }, onMoreClick = { onTrackMoreClick(song) },
-                                        detail = if (song.stableSongKey in downloadKeys) "Online download" else "Offline")
+                        val alphabetical = source == LibrarySource.OFFLINE && selectedTab == LibraryTab.SONGS &&
+                            displayedSort in setOf(LibrarySort.TITLE, LibrarySort.TITLE_DESC) && items.isNotEmpty()
+                        val listState = rememberLazyListState()
+                        Box(Modifier.fillMaxSize()) {
+                            Row(Modifier.fillMaxSize()) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(bottom = 120.dp)
+                                ) {
+                                    if (items.isEmpty()) item {
+                                        Text(if (selectedTab == LibraryTab.FAVOURITES) "No favourites yet" else "No saved online songs",
+                                            Modifier.padding(20.dp))
+                                    }
+                                    items(items, key = { "${it.isOnline}:${it.stableSongKey}" }) { song ->
+                                        if (song.isOnline) {
+                                            OnlineLibraryTrack(song, onSongClick, viewModel)
+                                        } else {
+                                            TrackRow(song, isCurrentSong = false, isPlaying = false,
+                                                onClick = { onSongClick(song) }, onMoreClick = { onTrackMoreClick(song) },
+                                                detail = if (song.stableSongKey in downloadKeys) "Online download" else "Offline")
+                                        }
+                                    }
+                                }
+                                if (alphabetical) {
+                                    AlphabeticalRail(
+                                        songs = items,
+                                        listState = listState
+                                    )
                                 }
                             }
                         }
@@ -543,7 +568,11 @@ internal fun LibraryScreen(
                                 colors = RadioButtonDefaults.colors(selectedColor = accent)
                             )
                             Spacer(modifier = Modifier.width(12.dp))
-                            Text(sort.name.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() })
+                            Text(when (sort) {
+                                LibrarySort.TITLE -> if (source == LibrarySource.OFFLINE && selectedTab == LibraryTab.SONGS) "Title (A?Z)" else "Title"
+                                LibrarySort.TITLE_DESC -> "Title (Z?A)"
+                                else -> sort.name.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }
+                            })
                         }
                     }
                 }

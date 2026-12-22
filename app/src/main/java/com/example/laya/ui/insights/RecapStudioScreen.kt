@@ -3,27 +3,27 @@ package com.example.laya.ui.insights
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateIntAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -57,11 +57,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,12 +73,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -85,12 +85,12 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.laya.data.repository.InsightsSourceFilter
 import com.example.laya.data.repository.LayaRecapData
-import com.example.laya.data.repository.RecapRankedEntry
 import com.example.laya.data.repository.RecapTimeRange
-import com.example.laya.ui.common.ArtworkImage
-import com.example.laya.ui.theme.LocalReducedMotion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 
@@ -101,10 +101,11 @@ private enum class FilterPickerKind { SONGS, ARTISTS, ALBUMS, PLAYLISTS, LANGUAG
 fun RecapStudioScreen(
     initialSource: InsightsSourceFilter = InsightsSourceFilter.BOTH,
     onBackClick: () -> Unit,
-    viewModel: RecapStudioViewModel = hiltViewModel()
+    viewModel: RecapStudioViewModel = hiltViewModel(),
+    initialDates: Pair<LocalDate, LocalDate>? = null
 ) {
-    LaunchedEffect(initialSource) {
-        viewModel.initializeSource(initialSource)
+    LaunchedEffect(initialSource, initialDates) {
+        viewModel.initializeSource(initialSource, initialDates)
     }
 
     val context = LocalContext.current
@@ -113,6 +114,9 @@ fun RecapStudioScreen(
     val recap by viewModel.recap.collectAsState()
     val loading by viewModel.loading.collectAsState()
     val exporting by viewModel.exporting.collectAsState()
+    val pageIndex by viewModel.pageIndex.collectAsState()
+    val pages = remember(recap, customization) { recap?.let { recapPages(it, customization) }.orEmpty() }
+    val currentPageIndex = pageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
     val statusMessage by viewModel.statusMessage.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -129,6 +133,7 @@ fun RecapStudioScreen(
         if (uri != null) viewModel.exportPngToUri(uri)
     }
 
+    var storyOpen by remember { mutableStateOf(false) }
     var activePicker by remember { mutableStateOf<FilterPickerKind?>(null) }
     var customStartText by rememberSaveable(filter.range) {
         mutableStateOf((filter.customStart ?: LocalDate.now().minusDays(29)).toString())
@@ -136,13 +141,13 @@ fun RecapStudioScreen(
     var customEndText by rememberSaveable(filter.range) {
         mutableStateOf((filter.customEnd ?: LocalDate.now()).toString())
     }
-    var customLimitText by rememberSaveable { mutableStateOf(filter.rankingLimit.toString()) }
+    var customLimitText by rememberSaveable { mutableStateOf(filter.rankingLimit.takeIf { it != Int.MAX_VALUE }?.toString().orEmpty()) }
 
     Scaffold(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
         topBar = {
             TopAppBar(
-                title = { Text("Laya Recap Studio") },
+                title = { Text("Laya Rewind") },
                 navigationIcon = {
                     IconButton(onClick = onBackClick) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -158,7 +163,7 @@ fun RecapStudioScreen(
             ) {
                 OutlinedButton(
                     onClick = { viewModel.savePngToGallery() },
-                    enabled = recap != null && !exporting,
+                    enabled = recap != null && !loading && !exporting,
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -169,7 +174,7 @@ fun RecapStudioScreen(
                     onClick = {
                         saveAsLauncher.launch("laya-recap-${customization.aspectRatio.name.lowercase(Locale.ROOT)}.png")
                     },
-                    enabled = recap != null && !exporting
+                    enabled = recap != null && !loading && !exporting
                 ) {
                     Text("Save As")
                 }
@@ -184,7 +189,7 @@ fun RecapStudioScreen(
                             context.startActivity(Intent.createChooser(intent, "Share Laya Recap"))
                         }
                     },
-                    enabled = recap != null && !exporting,
+                    enabled = recap != null && !loading && !exporting,
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -205,10 +210,23 @@ fun RecapStudioScreen(
                     Text("Analyzing listening telemetry...", style = MaterialTheme.typography.bodySmall)
                 } else {
                     recap?.let { data ->
-                        RecapLivePreviewCard(
-                            recap = data,
-                            customization = customization
-                        )
+                        val page = pages.getOrNull(currentPageIndex)
+                        if (page != null) {
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                RecapRenderedPreview(data, customization, page)
+                                Button(onClick = { viewModel.selectPage(0); storyOpen = true }, modifier = Modifier.fillMaxWidth()) { Text("Play your Rewind") }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(enabled = currentPageIndex > 0, onClick = { viewModel.selectPage(currentPageIndex - 1) }) { Text("Previous") }
+                                    Text("Page ${currentPageIndex + 1} of ${pages.size}", style = MaterialTheme.typography.labelMedium)
+                                    TextButton(enabled = currentPageIndex < pages.lastIndex, onClick = { viewModel.selectPage(currentPageIndex + 1) }) { Text("Next") }
+                                }
+                                Text(page.title, style = MaterialTheme.typography.titleSmall)
+                                if (pages.size > 1) OutlinedButton(enabled = !exporting && !loading, onClick = { viewModel.savePngToGallery(allPages = true) }) {
+                                    Text("Save all ${pages.size} pages")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -340,30 +358,48 @@ fun RecapStudioScreen(
                         }
                     }
                     Text("Ranking limit", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        listOf(3, 5, 10).forEach { limit ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        items(listOf(5, 10, 20, Int.MAX_VALUE)) { limit ->
                             FilterChip(
                                 selected = filter.rankingLimit == limit,
                                 onClick = {
-                                    customLimitText = limit.toString()
-                                    viewModel.updateFilter { it.copy(rankingLimit = limit) }
+                                    customLimitText = if (limit == Int.MAX_VALUE) "" else limit.toString()
+                                    viewModel.updateFilter { it.copy(rankingLimit = limit, rankingLimits = emptyMap()) }
                                 },
-                                label = { Text("Top $limit") }
+                                label = { Text(if (limit == Int.MAX_VALUE) "All" else "Top $limit") }
                             )
                         }
-                        OutlinedTextField(
+                        item { OutlinedTextField(
                             value = customLimitText,
                             onValueChange = { raw ->
                                 customLimitText = raw.filter(Char::isDigit).take(2)
-                                customLimitText.toIntOrNull()?.takeIf { it in 1..25 }?.let { validLimit ->
-                                    viewModel.updateFilter { it.copy(rankingLimit = validLimit) }
+                                customLimitText.toIntOrNull()?.takeIf { it in 1..50 }?.let { validLimit ->
+                                    viewModel.updateFilter { it.copy(rankingLimit = validLimit, rankingLimits = emptyMap()) }
                                 }
                             },
                             label = { Text("Custom") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
-                            modifier = Modifier.width(86.dp)
-                        )
+                            modifier = Modifier.width(100.dp)
+                        ) }
+                    }
+                    Text("Long rankings continue across cards.", style = MaterialTheme.typography.bodySmall)
+                    recapStatSections.mapNotNull { section -> section.ranking()?.let { section to it } }.forEach { (section, category) ->
+                        var custom by rememberSaveable(category.name, filter.rankingLimit, filter.rankingLimits[category]) { mutableStateOf(filter.limit(category).toString()) }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(section.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            OutlinedTextField(custom, { input ->
+                                custom = input.filter(Char::isDigit).take(2)
+                                custom.toIntOrNull()?.takeIf { it in 1..50 }?.let { limit ->
+                                    viewModel.updateFilter { it.copy(rankingLimits = it.rankingLimits + (category to limit)) }
+                                }
+                            }, Modifier.width(86.dp), label = { Text("Limit") }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                            TextButton(onClick = {
+                                custom = filter.rankingLimit.toString()
+                                viewModel.updateFilter { it.copy(rankingLimits = it.rankingLimits - category) }
+                            }) { Text("Default") }
+                        }
                     }
                 }
             }
@@ -372,10 +408,13 @@ fun RecapStudioScreen(
                 StudioSectionCard("3. Template, Aspect Ratio & Colors") {
                     Text("Template", style = MaterialTheme.typography.labelLarge)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(RecapTemplate.entries) { tpl ->
+                        items(listOf(RecapTemplate.ARTIST_SPOTLIGHT, RecapTemplate.MIDNIGHT_GLASS, RecapTemplate.ALBUM_MOSAIC, RecapTemplate.MINIMAL)) { tpl ->
                             FilterChip(
                                 selected = customization.template == tpl,
-                                onClick = { viewModel.updateCustomization { it.copy(template = tpl) } },
+                                onClick = { viewModel.updateCustomization {
+                                        it.copy(template = tpl, artworkPalette = tpl == RecapTemplate.ALBUM_MOSAIC,
+                                            texture = if (tpl == RecapTemplate.ARTIST_SPOTLIGHT) RecapTexture.FILM_GRAIN else RecapTexture.NONE)
+                                    } },
                                 label = { Text(tpl.label) }
                             )
                         }
@@ -437,13 +476,24 @@ fun RecapStudioScreen(
                         )
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Show Laya branding")
-                        Switch(
-                            checked = customization.showBranding,
-                            onCheckedChange = { checked -> viewModel.updateCustomization { it.copy(showBranding = checked) } }
-                        )
+                        Text("Artwork-derived palette")
+                        Switch(checked = customization.artworkPalette, onCheckedChange = { checked -> viewModel.updateCustomization { it.copy(artworkPalette = checked) } })
                     }
-                    RecapStatSection.entries.forEach { sec ->
+                    Text("Texture", style = MaterialTheme.typography.labelLarge)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(RecapTexture.entries) { texture ->
+                            FilterChip(selected = customization.texture == texture,
+                                onClick = { viewModel.updateCustomization { it.copy(texture = texture) } },
+                                label = { Text(texture.label) })
+                        }
+                    }
+                    if (customization.texture != RecapTexture.NONE) {
+                        Text("Texture intensity ${(customization.textureIntensity * 100).toInt()}%")
+                        Slider(value = customization.textureIntensity,
+                            onValueChange = { value -> viewModel.updateCustomization { it.copy(textureIntensity = value) } },
+                            valueRange = 0f..1f, steps = 9)
+                    }
+                    recapStatSections.forEach { sec ->
                         Row(
                             Modifier.fillMaxWidth().clickable {
                                 viewModel.updateCustomization { cur ->
@@ -469,7 +519,7 @@ fun RecapStudioScreen(
 
             recap?.let { data ->
                 item(key = "detailed-stats") {
-                    StudioSectionCard("Full Recap Breakdown") {
+                    StudioSectionCard("Recap highlights") {
                         Text(
                             "Duration: ${formatMinutesText(data.totalListeningMs)} · Plays: ${data.qualifiedPlayCount} · Avg/day: ${formatMinutesText(data.averageDailyListeningMs)}",
                             style = MaterialTheme.typography.bodyMedium
@@ -486,15 +536,44 @@ fun RecapStudioScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Text(
+                            "Source split: Offline ${formatMinutesText(data.offlineListeningMs)} · Online ${formatMinutesText(data.onlineListeningMs)} · Peak hour ${data.mostActiveHour?.let { String.format(Locale.ROOT, "%02d:00", it) } ?: "—"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (data.topSongs.isNotEmpty()) {
+                            Text("Top songs (${data.topSongs.size})", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+                            data.topSongs.take(10).forEachIndexed { i, entry ->
+                                Text("${i + 1}. ${entry.title} — ${formatMinutesText(entry.listenedMs)} · ${entry.plays} plays", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (data.topArtists.isNotEmpty()) {
+                            Text("Top artists (${data.topArtists.size})", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+                            data.topArtists.take(10).forEachIndexed { i, entry ->
+                                Text("${i + 1}. ${entry.title} — ${formatMinutesText(entry.listenedMs)} · ${entry.plays} plays", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (data.topAlbums.isNotEmpty()) {
+                            Text("Top albums (${data.topAlbums.size})", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+                            data.topAlbums.take(10).forEachIndexed { i, entry ->
+                                Text("${i + 1}. ${entry.title} — ${formatMinutesText(entry.listenedMs)} · ${entry.plays} plays", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (data.newlyDiscoveredArtists.isNotEmpty()) {
+                            Text("Newly discovered artists (${data.newlyDiscoveredArtists.size})", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+                            data.newlyDiscoveredArtists.take(10).forEachIndexed { i, entry ->
+                                Text("${i + 1}. ${entry.title} — ${formatMinutesText(entry.listenedMs)}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                         if (data.mostReplayedTracks.isNotEmpty()) {
                             Text("Most replayed", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
-                            data.mostReplayedTracks.take(3).forEachIndexed { i, entry ->
+                            data.mostReplayedTracks.take(10).forEachIndexed { i, entry ->
                                 Text("${i + 1}. ${entry.title} — ${entry.plays} plays (${formatMinutesText(entry.listenedMs)})", style = MaterialTheme.typography.bodySmall)
                             }
                         }
                         if (data.mostSkippedTracks.isNotEmpty()) {
                             Text("Most skipped", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
-                            data.mostSkippedTracks.take(3).forEachIndexed { i, entry ->
+                            data.mostSkippedTracks.take(10).forEachIndexed { i, entry ->
                                 Text("${i + 1}. ${entry.title} — ${entry.skips} skips", style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -502,6 +581,11 @@ fun RecapStudioScreen(
                 }
             }
         }
+    }
+
+    if (storyOpen && recap != null && pages.isNotEmpty()) {
+        RewindStory(checkNotNull(recap), customization, pages, currentPageIndex,
+            viewModel::selectPage, { storyOpen = false }, { viewModel.savePngToGallery() }, exporting)
     }
 
     val currentFacets = recap?.facets
@@ -575,311 +659,95 @@ private fun StudioSectionCard(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun RecapLivePreviewCard(
-    recap: LayaRecapData,
-    customization: RecapCustomization
+private fun RewindStory(
+    data: LayaRecapData, style: RecapCustomization, pages: List<RecapPage>,
+    index: Int, select: (Int) -> Unit, close: () -> Unit, save: () -> Unit, exporting: Boolean
 ) {
-    val reducedMotion = LocalReducedMotion.current
-    val animDuration = if (reducedMotion) 0 else 480
-    val targetMinutes = (recap.totalListeningMs / 60_000L).toInt()
-    var cardsVisible by remember(recap.startDay, recap.endDay, customization.template) {
-        mutableStateOf(reducedMotion)
+    var paused by remember { mutableStateOf(false) }
+    var elapsedMs by remember(index) { mutableStateOf(0L) }
+    var held by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        android.provider.Settings.Global.getFloat(context.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
-    LaunchedEffect(recap, customization.template, reducedMotion) {
-        cardsVisible = true
+    LaunchedEffect(index, paused, held, reducedMotion) {
+        if (!paused && !held && !reducedMotion && index < pages.lastIndex) {
+            while (elapsedMs < 6500L) {
+                delay(100)
+                elapsedMs += 100
+            }
+            select(index + 1)
+        }
     }
-
-    val bgColor = Color(customization.backgroundArgb)
-    val accentColor = Color(customization.accentArgb)
-    val isLight = bgColor.luminance() > 0.55f
-    val primaryInk = if (isLight) Color(0xFF121216) else Color(0xFFF5F5F7)
-    val secondaryInk = if (isLight) Color(0xFF585862) else Color(0xFFA8ACB6)
-    val ratio = customization.aspectRatio.widthPx.toFloat() / customization.aspectRatio.heightPx.toFloat()
-    val locale = LocalConfiguration.current.locales[0]
-    val fmt = remember(locale) { DateTimeFormatter.ofPattern("MMM d, yyyy", locale) }
-    val bgBrush = remember(bgColor, accentColor, customization.template) {
-        Brush.verticalGradient(
-            listOf(
-                if (customization.template == RecapTemplate.MIDNIGHT_GLASS) accentColor.copy(alpha = 0.16f) else bgColor,
-                bgColor
-            )
-        )
-    }
-    val heading = when (customization.template) {
-        RecapTemplate.ARTIST_SPOTLIGHT -> recap.topArtists.firstOrNull()?.title ?: "Laya Recap"
-        RecapTemplate.ALBUM_MOSAIC -> "Album Mosaic"
-        RecapTemplate.LISTENING_PORTRAIT -> "Listening Portrait"
-        RecapTemplate.LANGUAGE_MIX -> "Language Mix"
-        RecapTemplate.MIDNIGHT_GLASS -> "Midnight Recap"
-        RecapTemplate.MINIMAL -> "Laya Recap"
-    }
-
-    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        val cardWidth = if (ratio > 1f) maxWidth else minOf(maxWidth * 0.88f, 360.dp)
-        Box(
-            Modifier
-                .width(cardWidth)
-                .aspectRatio(ratio)
-                .clip(RoundedCornerShape(20.dp))
-                .background(bgBrush)
-                .background(bgColor.copy(alpha = if (customization.template == RecapTemplate.MIDNIGHT_GLASS) 0.84f else 1f))
-                .border(1.dp, primaryInk.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
-                .padding(16.dp)
-                .testTag("recap-preview-card")
-        ) {
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (customization.showBranding) {
-                    Text(
-                        "LAYA RECAP · ${customization.template.label.uppercase(Locale.ROOT)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accentColor,
-                        fontWeight = FontWeight.Bold
-                    )
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            LinearProgressIndicator(progress = { (index + if (reducedMotion || index == pages.lastIndex) 1f else elapsedMs / 6500f) / pages.size }, modifier = Modifier.fillMaxWidth(),
+                color = Color.White, trackColor = Color.DarkGray)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Laya Rewind \u00b7 ${index + 1}/${pages.size}", Modifier.weight(1f), color = Color.White)
+                TextButton(onClick = close) { Text("Close", color = Color.White) }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().pointerInput(index) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    held = true
+                    val start = down.position
+                    val time = down.uptimeMillis
+                    var end = start
+                    var elapsed = 0L
+                    do {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        end = change.position
+                        elapsed = change.uptimeMillis - time
+                    } while (event.changes.any { it.pressed })
+                    held = false
+                    val delta = end.x - start.x
+                    if (kotlin.math.abs(delta) > 60f) select((index + if (delta < 0) 1 else -1).coerceIn(0, pages.lastIndex))
+                    else if (elapsed < 400L) select((index + if (start.x > size.width / 2f) 1 else -1).coerceIn(0, pages.lastIndex))
                 }
-                Text(heading, style = MaterialTheme.typography.titleLarge, color = primaryInk, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(
-                    "${recap.startDay.format(fmt)} — ${recap.endDay.format(fmt)} · ${recap.filter.source.label}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = secondaryInk
-                )
-
-                if (recap.isEmpty) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("No listening recorded for this selection.", color = secondaryInk, style = MaterialTheme.typography.bodyMedium)
-                    }
-                } else {
-                    AnimatedVisibility(
-                        visible = cardsVisible,
-                        enter = if (reducedMotion) fadeIn(tween(0)) else fadeIn(tween(350)) + slideInVertically(tween(350)) { it / 6 }
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PreviewHeroBlock(
-                                recap = recap,
-                                customization = customization,
-                                targetMinutes = targetMinutes,
-                                animDurationMs = animDuration,
-                                chartAnimDurationMs = if (reducedMotion) 0 else 650,
-                                accentColor = accentColor,
-                                primaryInk = primaryInk,
-                                secondaryInk = secondaryInk
-                            )
-                            if (RecapStatSection.TOP_SONGS in customization.includedStats && recap.topSongs.isNotEmpty()) {
-                                Column(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                        .background(primaryInk.copy(alpha = 0.06f)).padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text("TOP SONGS", style = MaterialTheme.typography.labelSmall, color = accentColor, fontWeight = FontWeight.Bold)
-                                    recap.topSongs.take(3).forEachIndexed { idx, entry ->
-                                        PreviewRankedLine(idx + 1, entry, customization.showArtwork, primaryInk, secondaryInk)
-                                    }
-                                }
-                            }
-                            if (RecapStatSection.TOP_ARTISTS in customization.includedStats &&
-                                recap.topArtists.isNotEmpty() &&
-                                customization.aspectRatio != RecapAspectRatio.SQUARE_1_1
-                            ) {
-                                Column(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                        .background(primaryInk.copy(alpha = 0.06f)).padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text("TOP ARTISTS", style = MaterialTheme.typography.labelSmall, color = accentColor, fontWeight = FontWeight.Bold)
-                                    recap.topArtists.take(3).forEachIndexed { idx, entry ->
-                                        PreviewRankedLine(idx + 1, entry, customization.showArtwork, primaryInk, secondaryInk, circular = true)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            }, contentAlignment = Alignment.Center) {
+                RecapRenderedPreview(data, style, pages[index], Modifier.fillMaxSize(), ContentScale.Fit)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { select((index - 1).coerceAtLeast(0)) }) { Text("Back", color = Color.White) }
+                TextButton(onClick = { paused = !paused }) { Text(if (paused) "Resume" else "Pause", color = Color.White) }
+                TextButton(onClick = save, enabled = !exporting) { Text("Save PNG", color = Color.White) }
+                TextButton(onClick = { select((index + 1).coerceAtMost(pages.lastIndex)) }) { Text("Next", color = Color.White) }
             }
         }
     }
 }
 
 @Composable
-private fun PreviewHeroBlock(
-    recap: LayaRecapData,
-    customization: RecapCustomization,
-    targetMinutes: Int,
-    animDurationMs: Int,
-    chartAnimDurationMs: Int,
-    accentColor: Color,
-    primaryInk: Color,
-    secondaryInk: Color
-) {
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .background(primaryInk.copy(alpha = 0.07f)).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        when (customization.template) {
-            RecapTemplate.ALBUM_MOSAIC -> {
-                val tiles = remember(recap.topAlbums, recap.topSongs) {
-                    recap.topAlbums.ifEmpty { recap.topSongs }.take(4)
-                }
-                if (customization.showArtwork && tiles.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        tiles.forEach { entry ->
-                            ArtworkImage(entry.artworkUri, size = 48.dp, shape = RoundedCornerShape(8.dp))
-                        }
-                    }
-                }
-                AnimatedMetricsSummary(
-                    targetMinutes = targetMinutes,
-                    targetPlays = recap.qualifiedPlayCount,
-                    animDurationMs = animDurationMs,
-                    textColor = accentColor
-                )
-            }
-            RecapTemplate.ARTIST_SPOTLIGHT -> {
-                val artist = recap.topArtists.firstOrNull()
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (customization.showArtwork) ArtworkImage(artist?.artworkUri, size = 48.dp, shape = CircleShape)
-                    Column {
-                        Text(artist?.title ?: "—", color = primaryInk, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${formatMinutesText(artist?.listenedMs ?: 0L)} · ${artist?.plays ?: 0} plays", style = MaterialTheme.typography.bodySmall, color = secondaryInk)
-                    }
-                }
-            }
-            RecapTemplate.LISTENING_PORTRAIT -> {
-                AnimatedPortraitStreakHeader(targetMinutes, recap.currentStreakDays, animDurationMs, accentColor)
-                val pts = remember(recap.timeline) { recap.timeline.takeLast(10) }
-                if (pts.isNotEmpty()) {
-                    AnimatedPortraitBars(pts, recap.isEmpty, chartAnimDurationMs, accentColor)
-                }
-            }
-            RecapTemplate.LANGUAGE_MIX -> {
-                Text("Language mix", style = MaterialTheme.typography.labelLarge, color = accentColor, fontWeight = FontWeight.Bold)
-                AnimatedLanguageMixBars(
-                    languages = recap.topLanguages.take(3),
-                    isEmpty = recap.isEmpty,
-                    chartAnimDurationMs = chartAnimDurationMs,
-                    primaryInk = primaryInk,
-                    accentColor = accentColor
-                )
-            }
-            RecapTemplate.MINIMAL, RecapTemplate.MIDNIGHT_GLASS -> {
-                AnimatedMinimalHeroStats(
-                    targetMinutes = targetMinutes,
-                    targetPlays = recap.qualifiedPlayCount,
-                    uniqueSongs = recap.uniqueSongs,
-                    uniqueArtists = recap.uniqueArtists,
-                    showOverview = RecapStatSection.OVERVIEW in customization.includedStats,
-                    animDurationMs = animDurationMs,
-                    accentColor = accentColor,
-                    primaryInk = primaryInk
-                )
-            }
-        }
+private fun RecapRenderedPreview(data: LayaRecapData, style: RecapCustomization, page: RecapPage,
+    modifier: Modifier = Modifier.fillMaxWidth().aspectRatio(style.aspectRatio.widthPx.toFloat() / style.aspectRatio.heightPx),
+    contentScale: ContentScale = ContentScale.Fit) {
+    val context = LocalContext.current
+    var retry by remember { mutableStateOf(0) }
+    val result by produceState<Result<android.graphics.Bitmap>?>(null, data, style, page, retry) {
+        value = null
+        delay(60)
+        try {
+            value = Result.success(withContext(Dispatchers.IO) {
+                val artwork = RecapArtworkRenderer.loadArtworkBitmaps(context, data, style, page)
+                RecapArtworkRenderer.renderPageBitmap(data, style, page, artwork, resolutionScale = 0.5f)
+            })
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { value = Result.failure(failure) }
     }
-}
-
-@Composable
-private fun AnimatedMetricsSummary(
-    targetMinutes: Int,
-    targetPlays: Int,
-    animDurationMs: Int,
-    textColor: Color
-) {
-    val animatedMinutes by animateIntAsState(targetMinutes, tween(animDurationMs), label = "recap-minutes")
-    val animatedPlays by animateIntAsState(targetPlays, tween(animDurationMs), label = "recap-plays")
-    Text("${animatedMinutes}m · $animatedPlays plays", style = MaterialTheme.typography.titleMedium, color = textColor, fontWeight = FontWeight.Bold)
-}
-
-@Composable
-private fun AnimatedPortraitStreakHeader(
-    targetMinutes: Int,
-    streakDays: Int,
-    animDurationMs: Int,
-    accentColor: Color
-) {
-    val animatedMinutes by animateIntAsState(targetMinutes, tween(animDurationMs), label = "recap-minutes")
-    Text("${animatedMinutes}m · ${streakDays}d streak", style = MaterialTheme.typography.titleSmall, color = accentColor, fontWeight = FontWeight.Bold)
-}
-
-@Composable
-private fun AnimatedPortraitBars(
-    pts: List<com.example.laya.data.repository.RecapTimelinePoint>,
-    isEmpty: Boolean,
-    chartAnimDurationMs: Int,
-    accentColor: Color
-) {
-    val chartProgress by animateFloatAsState(if (isEmpty) 0f else 1f, tween(chartAnimDurationMs), label = "recap-chart")
-    val maxMs = remember(pts) { pts.maxOfOrNull { it.totalMs }?.coerceAtLeast(1L)?.toFloat() ?: 1f }
-    Row(Modifier.fillMaxWidth().height(42.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
-        pts.forEach { pt ->
-            val frac = ((pt.totalMs / maxMs) * chartProgress).coerceIn(0.08f, 1f)
-            Box(Modifier.weight(1f).fillMaxHeight(frac).clip(RoundedCornerShape(3.dp)).background(accentColor))
-        }
-    }
-}
-
-@Composable
-private fun AnimatedLanguageMixBars(
-    languages: List<com.example.laya.data.repository.RecapDistributionEntry>,
-    isEmpty: Boolean,
-    chartAnimDurationMs: Int,
-    primaryInk: Color,
-    accentColor: Color
-) {
-    val chartProgress by animateFloatAsState(if (isEmpty) 0f else 1f, tween(chartAnimDurationMs), label = "recap-chart")
-    languages.forEach { lang ->
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(lang.label, Modifier.width(74.dp), style = MaterialTheme.typography.labelSmall, color = primaryInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Box(Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(3.dp)).background(primaryInk.copy(alpha = 0.14f))) {
-                Box(Modifier.fillMaxWidth((lang.share * chartProgress).coerceIn(0.05f, 1f)).fillMaxHeight().background(accentColor))
-            }
-        }
-    }
-}
-
-@Composable
-private fun AnimatedMinimalHeroStats(
-    targetMinutes: Int,
-    targetPlays: Int,
-    uniqueSongs: Int,
-    uniqueArtists: Int,
-    showOverview: Boolean,
-    animDurationMs: Int,
-    accentColor: Color,
-    primaryInk: Color
-) {
-    val animatedMinutes by animateIntAsState(targetMinutes, tween(animDurationMs), label = "recap-minutes")
-    Text("${animatedMinutes} min", style = MaterialTheme.typography.headlineMedium, color = accentColor, fontWeight = FontWeight.Bold)
-    if (showOverview) {
-        val animatedPlays by animateIntAsState(targetPlays, tween(animDurationMs), label = "recap-plays")
-        Text(
-            "$animatedPlays plays · $uniqueSongs songs · $uniqueArtists artists",
-            style = MaterialTheme.typography.bodySmall,
-            color = primaryInk
-        )
-    }
-}
-
-@Composable
-private fun PreviewRankedLine(
-    rank: Int,
-    entry: RecapRankedEntry,
-    showArtwork: Boolean,
-    primaryInk: Color,
-    secondaryInk: Color,
-    circular: Boolean = false
-) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (showArtwork) {
-            ArtworkImage(entry.artworkUri, size = 24.dp, shape = if (circular) CircleShape else RoundedCornerShape(4.dp))
-        }
-        Text(
-            "$rank. ${entry.title}",
-            Modifier.weight(1f),
-            style = MaterialTheme.typography.bodySmall,
-            color = primaryInk,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(formatMinutesText(entry.listenedMs), style = MaterialTheme.typography.labelSmall, color = secondaryInk)
+    val bitmap = result?.getOrNull()
+    if (bitmap != null) {
+        Image(bitmap = remember(bitmap) { bitmap.asImageBitmap() }, contentDescription = page.title,
+            modifier = modifier.testTag("recap-preview-card"), contentScale = contentScale)
+    } else if (result?.isFailure == true) {
+        Text("Could not prepare recap preview.")
+        TextButton(onClick = { retry++ }) { Text("Retry preview") }
+    } else {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text("Preparing preview...", style = MaterialTheme.typography.bodySmall)
     }
 }
 

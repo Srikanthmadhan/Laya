@@ -34,6 +34,15 @@ data class QueueItem(
     val origin: QueueOrigin
 )
 
+internal data class RemovedQueueEntry(
+    val item: QueueItem,
+    val followingId: String?,
+    val originalContextIndex: Int,
+    val wasRejected: Boolean
+)
+
+internal data class QueueRemoval(val revision: Long, val entries: List<RemovedQueueEntry>)
+
 data class QueueSnapshot(
     val items: List<QueueItem>,
     val currentIndex: Int,
@@ -512,6 +521,115 @@ class QueueEngine(
         return@mutate false
     }
 
+    /** Only upcoming entries may be removed by a queue editing gesture. */
+    internal suspend fun removeUpcoming(ids: Set<String>): QueueRemoval = mutate {
+        val removed = items.withIndex().filter { it.index > currentIndex && it.value.queueItemId in ids }
+            .map { (index, item) ->
+                RemovedQueueEntry(item, items.getOrNull(index + 1)?.queueItemId,
+                    originalContextUpcoming.indexOfFirst { it.queueItemId == item.queueItemId }, item.trackKey in rejectedTracks)
+            }
+        for (entry in removed.asReversed()) {
+            val index = items.indexOfFirst { it.queueItemId == entry.item.queueItemId }
+            items.removeAt(index)
+            originalContextUpcoming.removeAll { it.queueItemId == entry.item.queueItemId }
+            if (entry.item.origin == QueueOrigin.AUTOPLAY) rejectedTracks.add(entry.item.trackKey)
+            diffListener?.onMediaItemRemoved(index)
+        }
+        if (removed.isNotEmpty()) {
+            publishSnapshot()
+            checkAutoplayRefill()
+        }
+        QueueRemoval(contextRevision, removed)
+    }
+
+    internal suspend fun undoRemoval(removal: QueueRemoval): Boolean = mutate {
+        if (removal.revision != contextRevision || currentIndex < 0) return@mutate false
+        var changed = false
+        for (entry in removal.entries.asReversed()) {
+            if (items.any { it.queueItemId == entry.item.queueItemId }) continue
+            val following = items.indexOfFirst { it.queueItemId == entry.followingId }
+            val sectionEnd = (currentIndex + 1 until items.size).firstOrNull {
+                items[it].origin.ordinal > entry.item.origin.ordinal
+            } ?: items.size
+            val index = if (following > currentIndex && following <= sectionEnd &&
+                items[following].origin.ordinal >= entry.item.origin.ordinal) following else sectionEnd
+            items.add(index, entry.item)
+            if (entry.originalContextIndex >= 0) {
+                originalContextUpcoming.add(entry.originalContextIndex.coerceAtMost(originalContextUpcoming.size), entry.item)
+            }
+            if (!entry.wasRejected) rejectedTracks.remove(entry.item.trackKey)
+            diffListener?.onMediaItemAdded(index, entry.item)
+            changed = true
+        }
+        if (changed) publishSnapshot()
+        changed
+    }
+
+    internal suspend fun undoInsertion(id: String): Boolean = mutate {
+        val index = items.indexOfFirst { it.queueItemId == id }
+        if (index < 0 || index < currentIndex || id in playedEntryIds) return@mutate false
+        if (index == currentIndex && items.size != 1) return@mutate false
+        items.removeAt(index)
+        if (items.isEmpty()) {
+            currentIndex = -1
+            sessionAnchor = null
+            resumePositionMs = 0L
+            contextRevision++
+            cancelRefill()
+        }
+        originalContextUpcoming.removeAll { it.queueItemId == id }
+        diffListener?.onMediaItemRemoved(index)
+        publishSnapshot()
+        true
+    }
+
+    /** Move existing entries into the manual next/end region without creating duplicates. */
+    internal suspend fun moveUpcoming(ids: Set<String>, next: Boolean): Boolean = mutate {
+        val selected = items.withIndex().filter { it.index > currentIndex && it.value.queueItemId in ids }
+        if (selected.isEmpty()) return@mutate false
+        val moved = selected.map { it.value.copy(origin = QueueOrigin.USER) }
+        for ((index, item) in selected.asReversed()) {
+            items.removeAt(index)
+            originalContextUpcoming.removeAll { it.queueItemId == item.queueItemId }
+            diffListener?.onMediaItemRemoved(index)
+        }
+        var index = currentIndex + 1
+        if (!next) while (index < items.size && items[index].origin == QueueOrigin.USER) index++
+        items.addAll(index, moved)
+        diffListener?.onMediaItemsAdded(index, moved)
+        publishSnapshot()
+        true
+    }
+
+    internal suspend fun reorderUpcoming(fromId: String, toId: String): Boolean = mutate {
+        val from = items.indexOfFirst { it.queueItemId == fromId }
+        val to = items.indexOfFirst { it.queueItemId == toId }
+        if (from <= currentIndex || to <= currentIndex || from == to ||
+            items[from].origin != items[to].origin) return@mutate false
+        val moved = items.removeAt(from)
+        items.add(to, moved)
+        if (moved.origin == QueueOrigin.CONTEXT && !isShuffle) {
+            originalContextUpcoming.clear()
+            originalContextUpcoming.addAll(items.drop(currentIndex + 1).filter { it.origin == QueueOrigin.CONTEXT })
+        }
+        diffListener?.onMediaItemMoved(from, to)
+        publishSnapshot()
+        true
+    }
+
+    internal suspend fun clearUpcoming() = mutate {
+        val start = currentIndex + 1
+        if (start >= items.size) return@mutate
+        contextRevision++
+        cancelRefill()
+        clearedRecommendationsFor = items.getOrNull(currentIndex)?.queueItemId
+        val count = items.size - start
+        items.subList(start, items.size).clear()
+        originalContextUpcoming.clear()
+        diffListener?.onMediaItemsCleared(start, count)
+        publishSnapshot()
+    }
+
     /**
      * Clear queue: clears ONLY upcoming USER items.
      */
@@ -697,7 +815,7 @@ class QueueEngine(
      */
     fun getTracksForPlaylist(): List<String> {
         val state = snapshot.value
-        return state.items.drop(state.currentIndex.coerceAtLeast(0)).map { it.trackKey }
+        return state.items.drop((state.currentIndex + 1).coerceAtLeast(0)).map { it.trackKey }
     }
 
     private fun checkAutoplayRefill() {

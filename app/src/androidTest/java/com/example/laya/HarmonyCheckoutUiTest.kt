@@ -6,6 +6,8 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -84,6 +86,98 @@ class HarmonyCheckoutUiTest {
                 assertTrue(player.isPlaying.value)
                 assertTrue(player.currentPositionMs.value > startPos)
                 assertEquals(startQueue, player.queueManager.baseQueue.value.map { it.stableSongKey })
+            } finally {
+                withContext(Dispatchers.Main) { player.pausePlayback() }
+            }
+        }
+    }
+
+    @Test
+    fun playerSharedTransitionAndAllAppearanceModesPreservePlayback() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("offlineMedia") == "true")
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        val title = "Laya Player Transition ${System.nanoTime()}"
+        withLocalAudioFixture(title, seconds = 90) { uri ->
+            val activity = compose.activity
+            val player = activity.playerManager
+            val preferences = activity.preferenceManager
+            val original = preferences.preferencesFlow.first()
+            val song = withTimeout(25_000) {
+                activity.musicRepository.rescanLibrary()
+                activity.musicRepository.getAllSongs().first { songs -> songs.any { it.contentUri == uri.toString() } }
+                    .first { it.contentUri == uri.toString() }
+            }
+            withContext(Dispatchers.Main) { player.playSong(song) }
+            try {
+                withTimeout(20_000) {
+                    while (player.currentSong.value?.stableSongKey != song.stableSongKey || !player.isPlaying.value) delay(100)
+                }
+                preferences.setThemeMode(com.example.laya.ui.theme.ThemeMode.LIGHT)
+                preferences.setPlayerLayout(com.example.laya.data.local.preferences.PlayerLayout.CLASSIC)
+                for (mode in listOf("Artwork Gradient", "Solid Artwork Color", "AMOLED Black")) {
+                    preferences.setBackgroundStyle(mode)
+                    compose.waitForIdle()
+                    compose.onNodeWithTag("mini-player").performClick()
+                    compose.onNodeWithTag("full-player").assertIsDisplayed()
+                    compose.onNodeWithText("Queue").performClick()
+                    compose.onNodeWithText("Up next").assertIsDisplayed()
+                    compose.onNodeWithText("Lyrics").performClick()
+                    compose.onNodeWithText("Player").performClick()
+                    compose.onNodeWithContentDescription("Collapse").performClick()
+                    compose.onNodeWithTag("mini-player").assertIsDisplayed()
+                }
+                // Interrupt expansion, then reopen before collapse can finish.
+                compose.mainClock.autoAdvance = false
+                try {
+                    compose.onNodeWithTag("mini-player").performSemanticsAction(SemanticsActions.OnClick)
+                    compose.mainClock.advanceTimeBy(96)
+                    compose.onNodeWithContentDescription("Collapse").performSemanticsAction(SemanticsActions.OnClick)
+                    compose.mainClock.advanceTimeBy(96)
+                    compose.onNodeWithTag("mini-player").performSemanticsAction(SemanticsActions.OnClick)
+                } finally {
+                    compose.mainClock.autoAdvance = true
+                }
+                compose.onNodeWithTag("full-player").assertIsDisplayed()
+                compose.onNodeWithContentDescription("Collapse").performClick()
+                assertEquals(song.stableSongKey, player.currentSong.value?.stableSongKey)
+                assertTrue(player.isPlaying.value)
+            } finally {
+                preferences.setThemeMode(original.themeMode)
+                preferences.setPlayerLayout(original.playerLayout)
+                preferences.setBackgroundStyle(original.backgroundStyle)
+                withContext(Dispatchers.Main) { player.pausePlayback() }
+            }
+        }
+    }
+
+    @Test
+    fun collaborationCreditsNavigateToSelectedLocalArtist() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("offlineMedia") == "true")
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        val title = "Laya Credits ${System.nanoTime()}"
+        val primary = "Laya Primary Artist"
+        val featured = "Laya Featured Artist"
+        withLocalAudioFixture(title, artist = "$primary, $featured", seconds = 90) { uri ->
+            val activity = compose.activity
+            val player = activity.playerManager
+            val song = withTimeout(25_000) {
+                activity.musicRepository.rescanLibrary()
+                activity.musicRepository.getAllSongs().first { songs -> songs.any { it.contentUri == uri.toString() } }
+                    .first { it.contentUri == uri.toString() }
+            }
+            withContext(Dispatchers.Main) { player.playSong(song) }
+            try {
+                withTimeout(20_000) {
+                    while (player.currentSong.value?.stableSongKey != song.stableSongKey) delay(100)
+                }
+                for (artist in listOf(featured, primary)) {
+                    compose.onNodeWithTag("mini-player").performClick()
+                    compose.onNode(hasText("$primary, $featured", substring = true) and hasAnyAncestor(hasTestTag("full-player")), useUnmergedTree = true).performClick()
+                    compose.onNodeWithText(artist).performClick()
+                    compose.waitUntil(10_000) { compose.onAllNodesWithText(artist).fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithText(artist).assertIsDisplayed()
+                    compose.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+                }
             } finally {
                 withContext(Dispatchers.Main) { player.pausePlayback() }
             }
@@ -196,10 +290,45 @@ class HarmonyCheckoutUiTest {
         }
     }
 
+    @Test
+    fun onlineForYouReturnsTwentyOneTimesDuringPlaybackAndSearch() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("offlineMedia") == "true")
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        withLocalAudioFixture("For You navigation ${System.nanoTime()}", seconds = 600) { uri ->
+            val repo = compose.activity.musicRepository
+            val player = compose.activity.playerManager
+            val song = withTimeout(25_000) {
+                repo.rescanLibrary()
+                repo.getAllSongs().first { songs -> songs.any { it.contentUri == uri.toString() } }.first { it.contentUri == uri.toString() }
+            }
+            withContext(Dispatchers.Main) { player.playSong(song) }
+            try {
+                withTimeout(25_000) { while (!player.isPlaying.value || player.currentSong.value?.stableSongKey != song.stableSongKey) delay(100) }
+                val sectionTab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab) and !hasAnyAncestor(hasTestTag("main-bottom-navigation"))
+                compose.onNodeWithTag("home-source-ONLINE").performClick()
+                repeat(21) { index ->
+                    val section = listOf("Search", "Library", "Playlists")[index % 3]
+                    compose.onNode(sectionTab and hasText(section)).performClick()
+                    if (section == "Search") compose.onNode(hasSetTextAction()).performTextReplacement("Vaseegara ${index % 2}")
+                    compose.onNode(sectionTab and hasText("For you")).performClick()
+                    compose.onNode(sectionTab and hasText("For you")).assertIsSelected()
+                    assertEquals(song.stableSongKey, player.currentSong.value?.stableSongKey)
+                    assertTrue(player.isPlaying.value)
+                    if (index % 7 == 6) {
+                        compose.onNodeWithTag("home-source-OFFLINE").performClick()
+                        compose.onNodeWithTag("home-source-ONLINE").performClick()
+                        compose.onNode(sectionTab and hasText("For you")).assertIsSelected()
+                    }
+                }
+            } finally { withContext(Dispatchers.Main) { if (player.isPlaying.value) player.togglePlayPause() } }
+        }
+    }
+
     private suspend fun withLocalAudioFixture(
         title: String,
         artist: String = "Laya Test Artist",
         album: String = "Laya Test Album",
+        seconds: Int = 32,
         block: suspend (Uri) -> Unit
     ) {
         val resolver = compose.activity.contentResolver
@@ -218,7 +347,7 @@ class HarmonyCheckoutUiTest {
             )
         )
         try {
-            checkNotNull(resolver.openOutputStream(uri)).use { it.write(testWave()) }
+            checkNotNull(resolver.openOutputStream(uri)).use { it.write(testWave(seconds)) }
             resolver.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
             block(uri)
         } finally {
@@ -226,9 +355,9 @@ class HarmonyCheckoutUiTest {
         }
     }
 
-    private fun testWave(): ByteArray {
+    private fun testWave(seconds: Int): ByteArray {
         val rate = 8_000
-        val samples = rate * 32
+        val samples = rate * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray()).putInt(36 + samples * 2).put("WAVEfmt ".toByteArray())
             putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate * 2)

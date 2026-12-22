@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -88,6 +89,18 @@ class Media3QueueProjectionTest {
                 engine.reorderWithinSection(QueueOrigin.CONTEXT, 0, 2)
                 engine.remove(manual.queueItemId)
                 engine.clearUserQueue()
+                val upcoming = engine.snapshot.value.contextQueue
+                assertTrue(engine.reorderUpcoming(upcoming.last().queueItemId, upcoming.first().queueItemId))
+                assertTimeline()
+                assertEquals(680L, player.currentPosition)
+                val removed = engine.removeUpcoming(setOf(upcoming.first().queueItemId))
+                assertTimeline()
+                assertTrue(engine.undoRemoval(removed))
+                assertTimeline()
+                assertTrue(engine.moveUpcoming(setOf(upcoming.last().queueItemId), true))
+                assertTimeline()
+                assertEquals(680L, player.currentPosition)
+
                 assertTimeline()
 
                 val entry = player.currentMediaItem!!.mediaId

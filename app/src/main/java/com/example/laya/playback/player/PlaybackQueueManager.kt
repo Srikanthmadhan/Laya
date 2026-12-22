@@ -102,7 +102,9 @@ class PlaybackQueueManager @Inject constructor(
                 val session = request.sessionKeys.mapNotNull(onlineSongs::get)
                 val upcoming = request.upcomingKeys.mapNotNull(onlineSongs::get)
                 val excluded = request.excludedKeys.mapNotNull(onlineSongs::get)
-                return onlineDiscovery.recommend(anchor, request.excludedKeys, request.count, session, upcoming, excluded)
+                return onlineDiscovery.recommend(anchor, request.excludedKeys, request.count, session, upcoming, excluded,
+                    objective = if (onlineRadio) com.example.laya.recommendation.RecommendationObjective.RADIO
+                    else com.example.laya.recommendation.RecommendationObjective.AUTOPLAY)
                     .onEach(::rememberSong).map(Song::stableSongKey)
             }
         },
@@ -417,6 +419,9 @@ class PlaybackQueueManager @Inject constructor(
             target.setSingleTrack(song.stableSongKey)
             if (target === onlineEngine) retainQueuedOnlineMetadata()
         }
+        if (song.isAvailable) scope.launch(Dispatchers.IO) {
+            resonanceRepository.recordExplicitFeedback(song, manualSelection = true)
+        }
     }
 
     internal suspend fun startOnlineRadio(songs: List<Song>, title: String) {
@@ -512,6 +517,42 @@ class PlaybackQueueManager @Inject constructor(
         }
     }
 
+    internal suspend fun queueSongWithUndo(song: Song, next: Boolean): (suspend () -> Boolean)? = withActiveQueue {
+        if (!song.isAvailable) return@withActiveQueue null
+        rememberSong(song)
+        val target = engineFor(song)
+        val entry = if (next) target.playNext(song.stableSongKey) else target.addToQueue(song.stableSongKey)
+        if (target === onlineEngine) retainQueuedOnlineMetadata()
+        suspend {
+            withActiveQueue {
+                val undone = target.undoInsertion(entry.queueItemId)
+                if (target === onlineEngine) retainQueuedOnlineMetadata()
+                undone
+            }
+        }
+    }
+
+    internal suspend fun removeUpcomingWithUndo(ids: Set<String>): (suspend () -> Boolean)? = withActiveQueue { target ->
+        val removal = target.removeUpcoming(ids)
+        if (target === onlineEngine) retainQueuedOnlineMetadata()
+        if (removal.entries.isEmpty()) return@withActiveQueue null
+        suspend {
+            withActiveQueue {
+                val undone = target.undoRemoval(removal)
+                if (target === onlineEngine) retainQueuedOnlineMetadata()
+                undone
+            }
+        }
+    }
+
+    internal fun reorderUpcoming(fromId: String, toId: String) {
+        enqueue { engine.reorderUpcoming(fromId, toId) }
+    }
+
+    internal fun moveUpcoming(ids: Set<String>, next: Boolean) {
+        enqueue { engine.moveUpcoming(ids, next) }
+    }
+
     fun removePriority(index: Int) {
         val userEntries = _userQueueEntries.value
         if (index in userEntries.indices) {
@@ -528,7 +569,7 @@ class PlaybackQueueManager @Inject constructor(
 
     fun clearQueue() {
         enqueue {
-            engine.clearUserQueue()
+            engine.clearUpcoming()
             if (engine === onlineEngine) retainQueuedOnlineMetadata()
         }
     }

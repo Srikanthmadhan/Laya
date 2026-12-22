@@ -40,15 +40,27 @@ class LayaAutoplayProvider @Inject constructor(
         val identities = withContext(Dispatchers.Default) { library.mapValues { it.value.recordingIdentity() } }
         recordings = identities
         val recent = recentRecordingKeys(recentKeys, identities::get)
-        val excluded = request.excludedKeys + recent + history.excludedTracks + request.currentKey
+        val hardExcluded = request.excludedKeys + history.excludedTracks + request.currentKey
+        val excluded = hardExcluded + recent
 
         if (history.personalizationEnabled) {
             try {
                 val resonant = resonance.recommendOffline(
                     anchor, excluded, request.sessionKeys, request.count,
-                    excludedRecordings = excluded.mapNotNull(identities::get)
+                    excludedRecordings = excluded.mapNotNull(identities::get),
+                    recentPlayedKeys = recent,
+                    upcomingKeys = request.upcomingKeys
                 )
-                if (resonant.isNotEmpty()) return resonant.map { it.song.stableSongKey }
+                if (resonant.size >= request.count) return resonant.map { it.song.stableSongKey }
+                val selected = resonant.map { it.song.stableSongKey }
+                val relaxedExcluded = hardExcluded + selected
+                val replenished = resonance.recommendOffline(
+                    anchor, relaxedExcluded, request.sessionKeys, request.count - selected.size,
+                    excludedRecordings = relaxedExcluded.mapNotNull(identities::get),
+                    recentPlayedKeys = recent,
+                    upcomingKeys = request.upcomingKeys + selected
+                )
+                if (selected.isNotEmpty() || replenished.isNotEmpty()) return selected + replenished.map { it.song.stableSongKey }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

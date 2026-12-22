@@ -116,7 +116,8 @@ internal object LayaDiagnostics {
         val now = SystemClock.elapsedRealtime()
         val report = buildString {
             appendLine("Laya playback diagnostics")
-            appendLine("App ${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_TYPE})")
+            val version = com.example.laya.installedAppVersion(context)
+            appendLine("App ${version.name} (${version.code}, ${BuildConfig.BUILD_TYPE})")
             appendLine("Device ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT}")
             appendLine("ABIs ${Build.SUPPORTED_ABIS.joinToString()}")

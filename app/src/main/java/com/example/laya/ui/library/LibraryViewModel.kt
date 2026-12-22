@@ -43,6 +43,7 @@ internal enum class LibrarySource { ALL, OFFLINE, ONLINE }
 
 enum class LibrarySort {
     TITLE,
+    TITLE_DESC,
     ARTIST,
     DATE_ADDED,
     PLAY_COUNT,
@@ -106,6 +107,7 @@ class LibraryViewModel @Inject constructor(
     ) { songs, sort ->
         when (sort) {
             LibrarySort.TITLE -> songs.sortedBy { it.title.lowercase() }
+            LibrarySort.TITLE_DESC -> songs.sortedByDescending { it.title.lowercase() }
             LibrarySort.ARTIST -> songs.sortedBy { it.artist.lowercase() }
             LibrarySort.DATE_ADDED -> songs.sortedByDescending { it.dateAdded }
             LibrarySort.PLAY_COUNT -> songs.sortedByDescending { it.playCount }

@@ -426,4 +426,32 @@ class QueueEngineTest {
 
         assertEquals(false, observedAutoPlayInCallback)
     }
+    @Test
+    fun stableUpcomingEditsAndUndoPreserveCurrentAndDuplicates() = runBlocking {
+        queueEngine.toggleAutoplay()
+        queueEngine.setContext(listOf("current", "a", "b", "c"), 0, "Fixture")
+        val current = queueEngine.snapshot.value.currentItem!!.queueItemId
+        val entries = queueEngine.snapshot.value.contextQueue
+        val first = entries[0]
+        val last = entries[2]
+        assertTrue(queueEngine.reorderUpcoming(last.queueItemId, first.queueItemId))
+        assertEquals(listOf(last.queueItemId, first.queueItemId, entries[1].queueItemId),
+            queueEngine.snapshot.value.contextQueue.map { it.queueItemId })
+        assertTrue(queueEngine.moveUpcoming(setOf(entries[1].queueItemId), true))
+        assertEquals(entries[1].queueItemId, queueEngine.snapshot.value.userQueue.single().queueItemId)
+        val removal = queueEngine.removeUpcoming(setOf(first.queueItemId, last.queueItemId, current))
+        assertEquals(2, removal.entries.size)
+        assertEquals(current, queueEngine.snapshot.value.currentItem!!.queueItemId)
+        assertTrue(queueEngine.undoRemoval(removal))
+        assertEquals(listOf(last.queueItemId, first.queueItemId), queueEngine.snapshot.value.contextQueue.map { it.queueItemId })
+        val firstInserted = queueEngine.playNext("new")
+        val appended = queueEngine.addToQueue("new")
+        assertNotEquals(firstInserted.queueItemId, appended.queueItemId)
+        assertTrue(queueEngine.undoInsertion(firstInserted.queueItemId))
+        assertEquals(listOf(entries[1].queueItemId, appended.queueItemId), queueEngine.snapshot.value.userQueue.map { it.queueItemId })
+        queueEngine.clearUpcoming()
+        assertEquals(current, queueEngine.snapshot.value.currentItem!!.queueItemId)
+        assertEquals(1, queueEngine.snapshot.value.items.size)
+    }
+
 }

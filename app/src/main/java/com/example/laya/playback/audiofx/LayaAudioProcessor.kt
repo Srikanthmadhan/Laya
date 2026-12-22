@@ -144,25 +144,39 @@ class LayaAudioProcessor @Inject constructor() : BaseAudioProcessor() {
         }
     }
 
-    @Synchronized
     internal fun loadMeasuredHrir(stream: InputStream): Boolean {
-        measuredHrir = runCatching { MeasuredHrir.read(stream) }.getOrNull()
-        val settings = configuration.settings
-        if (settings.hasSpatialProcessing && settings.spatialMode == SpatialMode.BINAURAL) {
-            publish(configuration.copy(
-                version = configuration.version + 1,
-                binauralKernels = prepareKernels(settings.speakerAngle)
-            ))
+        val parsed = runCatching { MeasuredHrir.read(stream) }.getOrNull() ?: return false
+        val snapshotSettings = configuration.settings
+        val preparedKernels = if (snapshotSettings.hasSpatialProcessing && snapshotSettings.spatialMode == SpatialMode.BINAURAL) {
+            prepareKernels(parsed, snapshotSettings.speakerAngle)
+        } else {
+            emptyMap()
         }
-        return measuredHrir != null
+        synchronized(this) {
+            measuredHrir = parsed
+            val settings = configuration.settings
+            if (settings.hasSpatialProcessing && settings.spatialMode == SpatialMode.BINAURAL) {
+                val kernels = if (settings.speakerAngle == snapshotSettings.speakerAngle && preparedKernels.isNotEmpty()) {
+                    preparedKernels
+                } else {
+                    prepareKernels(parsed, settings.speakerAngle)
+                }
+                publish(configuration.copy(
+                    version = configuration.version + 1,
+                    binauralKernels = kernels
+                ))
+            }
+        }
+        return true
     }
 
-    private fun prepareKernels(angle: Float): Map<Int, BinauralKernel> {
-        val dataset = measuredHrir ?: return emptyMap()
-        return listOf(44_100, 48_000, 88_200, 96_000).mapNotNull { rate ->
+    private fun prepareKernels(angle: Float): Map<Int, BinauralKernel> =
+        measuredHrir?.let { prepareKernels(it, angle) } ?: emptyMap()
+
+    private fun prepareKernels(dataset: MeasuredHrir, angle: Float): Map<Int, BinauralKernel> =
+        listOf(44_100, 48_000, 88_200, 96_000).mapNotNull { rate ->
             dataset.prepare(rate, angle)?.let { rate to it }
         }.toMap()
-    }
 
     @Synchronized
     fun setTrackNormalizationGainDb(gainDb: Float) {

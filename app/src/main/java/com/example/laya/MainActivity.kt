@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -37,6 +38,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import com.example.laya.ui.common.LocalSongSwipeAction
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -105,6 +108,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var musicRepository: MusicRepository
+
+    @Inject
+    lateinit var artistCatalogueRepository: com.example.laya.data.remote.LayaMusicRepository
 
     @Inject
     lateinit var playlistRepository: PlaylistRepository
@@ -183,16 +189,12 @@ class MainActivity : ComponentActivity() {
             }
 
             LayaTheme(config = themeConfig) {
-                val lightBackground = MaterialTheme.colorScheme.background.luminance() > 0.5f
-                SideEffect {
-                    WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars =
-                        lightBackground
-                }
                 MainContent(prefs = prefs)
             }
         }
     }
 
+    @OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
     @Composable
     private fun MainContent(prefs: AppPreferences) {
         val navController = rememberNavController()
@@ -218,7 +220,19 @@ class MainActivity : ComponentActivity() {
         }
         var isNowPlayingExpanded by remember { mutableStateOf(false) }
         var nowPlayingInitialPage by remember { mutableIntStateOf(0) }
+        val playerTransition = androidx.compose.animation.core.updateTransition(isNowPlayingExpanded && currentSong != null, label = "Now playing")
+        val artworkPalette = com.example.laya.ui.player.playerArtworkSurface(currentSong?.artworkUri)
+        val lightSystemBars = MaterialTheme.colorScheme.background.luminance() > 0.5f &&
+            !playerTransition.targetState && !playerTransition.currentState
+        SideEffect {
+            WindowCompat.getInsetsController(window, window.decorView).apply {
+                isAppearanceLightStatusBars = lightSystemBars
+                isAppearanceLightNavigationBars = lightSystemBars
+            }
+        }
         var selectedTrackForMenu by remember { mutableStateOf<Song?>(null) }
+        var homeRootReset by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+        var searchRootReset by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
 
         val onHomeSourceChange = remember<(HomeSource) -> Unit>(scope) {
             { source ->
@@ -238,20 +252,17 @@ class MainActivity : ComponentActivity() {
             { song -> selectedTrackForMenu = song }
         }
 
+        androidx.compose.animation.SharedTransitionLayout(Modifier.fillMaxSize()) {
+        val sharedPlayerScope = this
+        Box(Modifier.fillMaxSize()) {
         Scaffold(
-            snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                val isDetailOrSettings = currentRoute?.startsWith("album/") == true ||
-                        currentRoute?.startsWith("artist/") == true ||
-                        currentRoute?.startsWith("playlist/") == true ||
-                        currentRoute?.startsWith("genre/") == true ||
-                        currentRoute?.startsWith("folder/") == true ||
-                        currentRoute?.startsWith("online-") == true ||
-                        currentRoute == NavRoute.Settings.route ||
+                val isDetailOrSettings = currentRoute == NavRoute.Settings.route ||
                         currentRoute == NavRoute.SoundStudio.route ||
                         currentRoute == NavRoute.Duplicates.route
 
-                if (!isNowPlayingExpanded) {
+                // Keep the Scaffold bottom bar measured while the opaque sheet animates above it.
+                run {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         // Persistent Mini Player above tab bar
                         MiniPlayer(
@@ -273,7 +284,11 @@ class MainActivity : ComponentActivity() {
                             onQueueClick = {
                                 nowPlayingInitialPage = 2
                                 isNowPlayingExpanded = true
-                            }
+                            },
+                            playerTransition = playerTransition,
+                            sharedPlayerScope = sharedPlayerScope,
+                            artworkPalette = artworkPalette,
+                            backgroundMode = prefs.backgroundStyle
                         )
 
                         // Bottom Navigation Bar
@@ -282,11 +297,27 @@ class MainActivity : ComponentActivity() {
                                 LayaBottomNavBar(
                                     currentRoute = currentRoute,
                                     onTabSelected = { tab ->
-                                        if (currentRoute != tab.route) {
-                                            navController.navigate(tab.route) {
-                                                popUpTo(BottomTab.Home.route) { saveState = true }
-                                                launchSingleTop = true
-                                                restoreState = true
+                                        if (tab == BottomTab.Home) homeRootReset++
+                                        if (tab == BottomTab.Search) searchRootReset++
+                                        val currentRoot = BottomTab.destinations.asReversed().firstOrNull { root ->
+                                            runCatching { navController.getBackStackEntry(root.route) }.isSuccess
+                                        }
+                                        if (currentRoot == tab) {
+                                            if (navController.currentDestination?.route != tab.route) {
+                                                navController.popBackStack(tab.route, false)
+                                            }
+                                        } else {
+                                            currentRoot?.let { root ->
+                                                navController.popBackStack(root.route, false)
+                                                if (root != BottomTab.Home) {
+                                                    navController.popBackStack(root.route, inclusive = true, saveState = true)
+                                                }
+                                            }
+                                            if (tab != BottomTab.Home) {
+                                                navController.navigate(tab.route) {
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
                                             }
                                         }
                                     }
@@ -305,11 +336,29 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(paddingValues)
+                        .consumeWindowInsets(paddingValues)
                 ) {
+                    val swipeAction: ((Song, Boolean) -> Unit)? = if (prefs.songListSwipeActions) { song, next ->
+                        scope.launch {
+                            val undo = playerManager.queueManager.queueSongWithUndo(song, next)
+                            if (undo != null) {
+                                val result = snackbarHostState.showSnackbar(
+                                    if (currentSong != null && currentSong?.isOnline != song.isOnline)
+                                        "Queued in ${if (song.isOnline) "online" else "offline"} playback"
+                                    else if (next) "Playing next" else "Added to queue", actionLabel = "Undo",
+                                    duration = androidx.compose.material3.SnackbarDuration.Short
+                                )
+                                if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) undo()
+                            }
+                        }
+                    } else null
+                    CompositionLocalProvider(LocalSongSwipeAction provides swipeAction) {
                     LayaNavHost(
                         navController = navController,
                         modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 960.dp),
                         homeSource = prefs.homeSource,
+                        homeRootReset = homeRootReset,
+                        searchRootReset = searchRootReset,
                         equalizer = playerManager.equalizerManager,
                         soundStudioManager = playerManager.soundStudioManager,
                         audioProcessor = audioProcessor,
@@ -320,9 +369,14 @@ class MainActivity : ComponentActivity() {
                         onSongPlay = playerManager::playSong,
                         onCollectionPlay = onCollectionPlay,
                         onCollectionPlayAt = onCollectionPlayAt,
-                        onTrackMoreClick = onTrackMoreClick
+                        onTrackMoreClick = onTrackMoreClick,
+                        onQueuePlaylist = { tracks -> tracks.forEach(playerManager.queueManager::addToQueue) }
                     )
+                    }
                 }
+
+            }
+        }
 
                 NowPlayingAndMenusHost(
                     prefs = prefs,
@@ -330,12 +384,21 @@ class MainActivity : ComponentActivity() {
                     snackbarHostState = snackbarHostState,
                     isNowPlayingExpanded = isNowPlayingExpanded,
                     nowPlayingInitialPage = nowPlayingInitialPage,
+                    playerTransition = playerTransition,
+                    sharedPlayerScope = sharedPlayerScope,
+                    artworkPalette = artworkPalette,
+                    currentSong = currentSong,
+                    isPlaying = isPlaying,
+                    isBuffering = isBuffering,
                     onCollapseNowPlaying = { isNowPlayingExpanded = false },
                     selectedTrackForMenu = selectedTrackForMenu,
                     onDismissTrackMenu = { selectedTrackForMenu = null },
                     onSelectTrackForMenu = { selectedTrackForMenu = it }
                 )
-            }
+                SnackbarHost(snackbarHostState, modifier = Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = if (isNowPlayingExpanded) 24.dp else 112.dp))
+
+        }
         }
     }
 
@@ -346,15 +409,18 @@ class MainActivity : ComponentActivity() {
         snackbarHostState: SnackbarHostState,
         isNowPlayingExpanded: Boolean,
         nowPlayingInitialPage: Int,
+        playerTransition: androidx.compose.animation.core.Transition<Boolean>,
+        sharedPlayerScope: androidx.compose.animation.SharedTransitionScope,
+        artworkPalette: com.example.laya.ui.player.ArtworkSurface,
+        currentSong: Song?,
+        isPlaying: Boolean,
+        isBuffering: Boolean,
         onCollapseNowPlaying: () -> Unit,
         selectedTrackForMenu: Song?,
         onDismissTrackMenu: () -> Unit,
         onSelectTrackForMenu: (Song?) -> Unit
     ) {
         val scope = rememberCoroutineScope()
-        val currentSong by playerManager.currentSong.collectAsState()
-        val isPlaying by playerManager.isPlaying.collectAsState()
-        val isBuffering by playerManager.isBuffering.collectAsState()
         val bitrateById by playerManager.confirmedBitrates.collectAsState()
         val onlineBitrate = currentSong?.takeIf { it.isOnline }?.stableSongKey?.substringAfter(':')
             ?.let(bitrateById::get)
@@ -423,6 +489,9 @@ class MainActivity : ComponentActivity() {
                 lyricsFetchStatus = LyricsFetchStatus.Idle
                 return@LaunchedEffect
             }
+            if (currentSongLyrics?.songKey != active.stableSongKey) {
+                currentSongLyrics = null
+            }
             launch {
                 lyricsRepository.getLyricsFlow(active.stableSongKey).collect {
                     if (currentSong?.stableSongKey == active.stableSongKey) {
@@ -444,9 +513,15 @@ class MainActivity : ComponentActivity() {
                 NowPlayingSheet(
                     visible = isNowPlayingExpanded,
                     song = currentSong,
+                    artworkPalette = artworkPalette,
+                    playerTransition = playerTransition,
+                    sharedPlayerScope = sharedPlayerScope,
                     isBuffering = isBuffering && currentSong?.isOnline == true,
                     onlineBitrate = onlineBitrate,
-                    artworkTintEnabled = prefs.artworkColorTint,
+                    appearance = prefs,
+                    depthBlur = prefs.depthBlur,
+                    lyricSize = prefs.lyricSize,
+                    progressiveLyrics = prefs.progressiveLyrics,
                     bufferedPosition = playerManager.bufferedPosition,
                     isPlaying = isPlaying,
                     position = playerManager.currentPositionMs,
@@ -545,7 +620,22 @@ class MainActivity : ComponentActivity() {
                     onJumpToQueueId = { playerManager.queueManager.jumpTo(it) },
                     onRemovePriority = { playerManager.queueManager.removePriority(it) },
                     onRemoveBase = { playerManager.queueManager.removeBase(it) },
-                    onRemoveQueueId = { playerManager.queueManager.remove(it) },
+                    onRemoveQueueId = { id ->
+                        scope.launch {
+                            val undo = playerManager.queueManager.removeUpcomingWithUndo(setOf(id))
+                            if (undo != null && snackbarHostState.showSnackbar("Removed from queue", actionLabel = "Undo",
+                                    duration = androidx.compose.material3.SnackbarDuration.Short) == androidx.compose.material3.SnackbarResult.ActionPerformed) undo()
+                        }
+                    },
+                    onRemoveSelected = { ids ->
+                        scope.launch {
+                            val undo = playerManager.queueManager.removeUpcomingWithUndo(ids)
+                            if (undo != null && snackbarHostState.showSnackbar("Removed from queue", actionLabel = "Undo",
+                                    duration = androidx.compose.material3.SnackbarDuration.Short) == androidx.compose.material3.SnackbarResult.ActionPerformed) undo()
+                        }
+                    },
+                    onReorderIds = playerManager.queueManager::reorderUpcoming,
+                    onMoveSelected = playerManager.queueManager::moveUpcoming,
                     onReorderQueue = { section, from, to ->
                         playerManager.queueManager.reorderWithinSection(section, from, to)
                     },
@@ -567,6 +657,21 @@ class MainActivity : ComponentActivity() {
                             navController.navigate(NavRoute.AlbumDetail.createRoute(albumKey))
                         }
                     },
+                    loadArtistCredits = artistCatalogueRepository::artistCredits,
+                    onOpenArtistCredit = { song, credit ->
+                        val route = if (song.isOnline) {
+                            val id = credit.id ?: artistCatalogueRepository.resolveArtistId(credit.name, song.stableSongKey)
+                            id?.let { NavRoute.OnlineCollection.createRoute("ARTIST", "artist:$it") }
+                        } else {
+                            val key = com.example.laya.domain.parser.ParsedArtist.generateKey(credit.name)
+                            musicRepository.getArtistByKey(key).first()?.let { NavRoute.ArtistDetail.createRoute(key) }
+                        }
+                        if (route != null && playerManager.currentSong.value?.stableSongKey == song.stableSongKey) {
+                            onCollapseNowPlaying()
+                            navController.navigate(route)
+                            true
+                        } else false
+                    },
                     onGoToArtist = { song ->
                         onCollapseNowPlaying()
                         if (song.isOnline) {
@@ -574,14 +679,14 @@ class MainActivity : ComponentActivity() {
                             val key = song.catalogueArtistId?.let { "artist:$it" } ?: "legacy-artist:${normalized.length}:$normalized"
                             navController.navigate(NavRoute.OnlineCollection.createRoute("ARTIST", key))
                         } else {
-                            val artistKey = if (song.artistId > 0) "id_${song.artistId}" else song.artist.trim().lowercase()
+                            val artistKey = com.example.laya.domain.parser.ArtistCreditParser.parse(song.artist, song.title).first().key
                             navController.navigate(NavRoute.ArtistDetail.createRoute(artistKey))
                         }
                     },
                     onClearQueue = { playerManager.queueManager.clearQueue() },
                     onSaveQueueAsPlaylist = {
                         val online = currentSong?.isOnline == true
-                        val local = (priorityQueue + baseQueue).filterNot { it.isOnline }
+                        val local = (userQueueEntries + contextQueueEntries + autoplayQueueEntries).map { it.song }.filterNot { it.isOnline }
                         scope.launch {
                             try {
                                 if (online) {
@@ -608,11 +713,28 @@ class MainActivity : ComponentActivity() {
                     onDownloadAction = handleDownloadToggle
                 )
 
+                com.example.laya.ui.player.PlayerTheme(enabled = isNowPlayingExpanded) {
                 // Universal Track Context Menu Sheet (3-dot or long-press everywhere)
+                val menuSong = selectedTrackForMenu?.let { selected ->
+                    val liked = if (selected.isOnline) {
+                        val library by onlineLibraryRepository.catalogue.collectAsState(initial = null)
+                        library?.favourites?.contains(selected.stableSongKey) ?: selected.isLiked
+                    } else {
+                        val song by remember(selected.stableSongKey) {
+                            musicRepository.getSongByKey(selected.stableSongKey)
+                        }.collectAsState(initial = null)
+                        song?.isLiked ?: selected.isLiked
+                    }
+                    selected.copy(isLiked = liked)
+                }
                 TrackMenuSheet(
-                    song = selectedTrackForMenu,
+                    song = menuSong,
                     downloadStatus = selectedTrackForMenu?.let { downloadRecords[it.stableSongKey]?.status },
                     onDismiss = onDismissTrackMenu,
+                    onPlayNow = { selectedTrackForMenu?.let(playerManager::playSong) },
+                    onRadio = selectedTrackForMenu?.takeIf { it.isOnline }?.let { song ->
+                        { playerManager.startOnlineRadio(listOf(song), song.title) }
+                    },
                     onPlayNext = {
                         selectedTrackForMenu?.let {
                             playerManager.queueManager.playNext(it)
@@ -626,7 +748,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onToggleLike = {
-                        selectedTrackForMenu?.let { s ->
+                        menuSong?.let { s ->
                             scope.launch {
                                 if (s.isOnline) {
                                     onlineLibraryRepository.toggleFavourite(s)
@@ -642,14 +764,8 @@ class MainActivity : ComponentActivity() {
                         showAddToPlaylistDialog = true
                     },
                     onGoToAlbum = { album ->
-                        val selected = selectedTrackForMenu
-                        if (selected?.isOnline == true) {
-                            val key = selected.catalogueAlbumId?.let { "album:$it" } ?: "album-track:${selected.stableSongKey}"
-                            navController.navigate(NavRoute.OnlineCollection.createRoute("ALBUM", key))
-                        } else {
-                            val albumKey = selected?.let { Album.generateKey(it.albumId, it.album, it.artist) }
-                                ?: Album.generateKey(0, album, "")
-                            navController.navigate(NavRoute.AlbumDetail.createRoute(albumKey))
+                        selectedTrackForMenu?.let { selected ->
+                            navController.navigate(com.example.laya.ui.navigation.recommendationAlbumRoute(selected)) { launchSingleTop = true }
                         }
                     },
                     onGoToArtist = { artist ->
@@ -694,7 +810,8 @@ class MainActivity : ComponentActivity() {
                     },
                     onNotInterested = selectedTrackForMenu?.let { song ->
                         {
-                            playerManager.queueManager.excludeRecommendation(song, byArtist = false)
+                            if (song.isOnline) playerManager.queueManager.hideOnlineTrack(song)
+                            else playerManager.queueManager.excludeRecommendation(song, byArtist = false)
                             scope.launch { snackbarHostState.showSnackbar("Marked not interested") }
                         }
                     },
@@ -704,7 +821,32 @@ class MainActivity : ComponentActivity() {
                 )
 
                 // Add to Playlist Dialog
-                if (showAddToPlaylistDialog && pendingSongForPlaylist != null) {
+                if (showAddToPlaylistDialog && pendingSongForPlaylist?.isOnline == true) {
+                    val selected = checkNotNull(pendingSongForPlaylist)
+                    val library by onlineLibraryRepository.catalogue.collectAsState(initial = null)
+                    val dismiss = {
+                        showAddToPlaylistDialog = false
+                        pendingSongForPlaylist = null
+                    }
+                    com.example.laya.ui.online.PlaylistPicker(library?.playlists.orEmpty(), 1,
+                        onDismiss = dismiss,
+                        onExisting = { id ->
+                            dismiss()
+                            scope.launch {
+                                val added = onlineLibraryRepository.appendAll(id, listOf(selected))
+                                if (added > 0) resonanceRepository.recordExplicitFeedback(selected, playlistAdd = true)
+                                snackbarHostState.showSnackbar(if (added > 0) "Added to playlist" else "Already in playlist")
+                            }
+                        },
+                        onCreate = { name ->
+                            dismiss()
+                            scope.launch {
+                                onlineLibraryRepository.createPlaylist(name, selected)
+                                resonanceRepository.recordExplicitFeedback(selected, playlistAdd = true)
+                                snackbarHostState.showSnackbar("Created playlist and added song")
+                            }
+                        })
+                } else if (showAddToPlaylistDialog && pendingSongForPlaylist != null) {
                     AddToPlaylistDialog(
                         song = pendingSongForPlaylist,
                         playlists = playlists,
@@ -758,7 +900,7 @@ class MainActivity : ComponentActivity() {
                 showLyricsSearchDialogFor?.let { target ->
                     AlertDialog(
                         onDismissRequest = { showLyricsSearchDialogFor = null },
-                        title = { Text("Search LRCLIB Lyrics") },
+                        title = { Text("Change Lyrics") },
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
@@ -798,9 +940,6 @@ class MainActivity : ComponentActivity() {
                                                     .fillMaxWidth()
                                                     .clickable {
                                                         scope.launch {
-                                                            if (currentSongLyrics?.source == LyricsRepository.SOURCE_MANUAL) {
-                                                                lyricsRepository.deleteLyrics(target.stableSongKey)
-                                                            }
                                                             lyricsRepository.applyLrcLibRecord(target.stableSongKey, rec)
                                                         }
                                                         showLyricsSearchDialogFor = null
@@ -816,6 +955,11 @@ class MainActivity : ComponentActivity() {
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                                val preview = rec.syncedLyrics ?: rec.plainLyrics
+                                                preview?.lineSequence()?.filter { it.isNotBlank() }?.take(3)?.joinToString("\n")?.let {
+                                                    Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+                                                }
+
                                             }
                                         }
                                     }
@@ -826,6 +970,7 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = { showLyricsSearchDialogFor = null }) { Text("Close") }
                         }
                     )
+                }
                 }
     }
 

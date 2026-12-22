@@ -293,7 +293,9 @@ class LayaPlaybackService : MediaLibraryService() {
             .build()
 
         val mediaSourceFactory = DefaultMediaSourceFactory(
-            DataSource.Factory { OnlineDataSource(this, onlineRepository, downloadManager) }
+            DataSource.Factory { OnlineDataSource(this, onlineRepository, downloadManager) { key, bitrate ->
+                actualTransportBitrates.put(key, bitrate)
+            } }
         ).setLoadErrorHandlingPolicy(OnlineLoadErrorPolicy())
         val rendererFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -587,6 +589,8 @@ class LayaPlaybackService : MediaLibraryService() {
         }
     }
 
+    private val actualTransportBitrates = android.util.LruCache<String, Int>(256)
+
     private fun measurePlayback(exo: ExoPlayer, completed: Boolean = false, skipped: Boolean = false) {
         val item = exo.currentMediaItem
         val activelyPlaying = exo.isPlaying && exo.playbackState == Player.STATE_READY
@@ -595,8 +599,7 @@ class LayaPlaybackService : MediaLibraryService() {
         }
         val key = item?.localConfiguration?.tag as? String
         val track = queueManager.onlineSong(key) ?: key?.let(downloadManager::downloadedSong)
-        val isLocalDownload = key != null && downloadManager.localAudioFileForKey(key) != null
-        val bitrate = if (isLocalDownload) 0 else key?.removePrefix(LayaOnlineTrack.KEY_PREFIX)?.let(onlineRepository.confirmedBitrates.value::get)
+        val bitrate = key?.let(actualTransportBitrates::get)
         val recommended = item?.mediaMetadata?.extras?.getBoolean("autoplay") == true
         meter.sample(item?.mediaId?.takeIf { track != null }, track, activelyPlaying, bitrate,
             recommended = recommended, completed = completed, skipped = skipped)

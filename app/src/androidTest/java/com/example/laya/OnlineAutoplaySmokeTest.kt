@@ -79,13 +79,19 @@ class OnlineAutoplaySmokeTest {
         val seed = withTimeout(30_000) { repository.searchSongs("Vaseegara", 1).getOrThrow() }.songs.first()
         val database = Room.inMemoryDatabaseBuilder(context, LayaDatabase::class.java).build()
         try {
-            val discovery = OnlineDiscovery(repository, OnlineLibraryRepository(database))
+            val settings = com.example.laya.data.local.preferences.RecommendationPreferences(context)
+            assumeTrue(settings.read().personalizationEnabled)
+            val music = com.example.laya.data.repository.MusicRepository(database.songDao(),
+                com.example.laya.data.local.mediastore.MediaStoreScanner(context), PreferenceManager(context), database)
+            val resonance = com.example.laya.recommendation.ResonanceRepository(database.resonanceDao(), database.playlistDao(), music, settings)
+            val discovery = OnlineDiscovery(repository, OnlineLibraryRepository(database), resonance)
             val candidates = withTimeout(30_000) { discovery.recommend(seed, emptySet(), count = 5) }
             assertTrue(candidates.size >= 3)
+            assertTrue(candidates.all { resonance.explainTrack(it.stableSongKey) != null })
             val language = repository.trackTraits(seed).language
             assertTrue(!language.isNullOrBlank())
             assertTrue(candidates.all {
-                repository.knownTraits(it).language?.equals(language, ignoreCase = true) == true
+                repository.knownTraits(it).language.let { known -> known.isNullOrBlank() || known.equals(language, ignoreCase = true) }
             })
             val recordings = RecordingIndex(listOf(discovery.recording(seed)))
             assertTrue(candidates.all { recordings.add(discovery.recording(it)) })

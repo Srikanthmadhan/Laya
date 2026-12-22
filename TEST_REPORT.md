@@ -349,3 +349,15 @@ The broad device run recorded twelve active passes, one duplicated artist-row as
 The 23-case post-polish instrumentation run passed 22 cases. The remaining Recap preview test asserted before telemetry finished loading; a fixture wait now checks visibility and enabled Save PNG. Its isolated retry passed in 69.912 seconds. Across the runs, 43 distinct device tests passed, matching every Android instrumentation @Test in the checkout. The last change was in the instrumentation fixture only. No physical-device run was executed for this release.
 
 Final signed 1.2.2 installed in place and cold launched successfully (8393 ms). MainActivity focused and package flags did not include DEBUGGABLE. SHA-256 1780a43839ad87059d1b0e55691876fa6e6d399ef8386eaf4811ac808b47b2c4.
+
+
+## Final v1.3.1 verification
+
+- Final Gradle debug, instrumentation and signed release assembly, unit tests and lint succeeded in 4m 12s. All 175 JVM tests passed (0 failures, errors or skips); lint had 0 errors, 12 warnings and 6 hints.
+- Connected phone accepted the debug APK in-place and displayed version 1.3.1 (build 7), retaining its original installation date.
+- Recommendation card gestures and local/provider album routes passed. Search root reset and query restoration passed after correcting root save-state navigation. Large-playlist collapse/order and Media3 queue timeline projection passed on device.
+- Live online catalogue search, authorized stream playback and seek passed. APK checksum corruption and same-version rejection passed.
+- The offline MediaStore fixture timed out after 20 seconds. The failure does not identify which of the scan, playback or removal waits timed out. Further phone commands were stopped at the user's request. The final signed APK was verified on the host but its in-place device installation and post-install log inspection remain pending.
+- Signed universal release APK: 20,202,715 bytes; package com.example.laya, version 1.3.1, code 7, API 26 minimum, API 37 target, four ABIs. APK v2 signature and 16 KiB ZIP alignment passed. Signer certificate matches public v1.2.2 (code 5).
+- Release APK SHA-256: 12bcdcf991f9f703fdb406b68bfe3a5c78d88f46a992ecb6b94849be11408bb6.
+- The user authorized the local commit. Public release remains gated on the unresolved offline fixture and device-verification limitations.

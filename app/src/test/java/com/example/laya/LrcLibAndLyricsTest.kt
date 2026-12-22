@@ -13,6 +13,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -134,5 +135,14 @@ class LrcLibAndLyricsTest {
         val plain = LyricsParser.parse("k2", "Line A\n\nLine B", isLrcFile = false)
         assertTrue(!plain.isSynced)
         assertEquals(2, plain.lines.size)
+    }
+    @Test
+    fun accuratelyMatchedSyncedLyricsTakePriorityOverPlain() {
+        val song = Song(title = "Song", artist = "Artist", album = "Album", durationMs = 180_000)
+        val plain = LrcLibRecord(id = 1, trackName = "Song", artistName = "Artist", albumName = "Album",
+            duration = 180.0, plainLyrics = "Line")
+        val synced = plain.copy(id = 2, albumName = "Other", duration = 183.0, syncedLyrics = "[00:10.00] Line")
+        assertEquals(synced, LyricsMatcher.selectBest(song, listOf(plain, synced)))
+        assertFalse(LyricsMatcher.hasValidSync(synced.copy(syncedLyrics = "Invalid")))
     }
 }

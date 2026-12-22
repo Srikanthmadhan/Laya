@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.3.1
+
+- Recommendation artwork/title opens the corresponding album with the selected track highlighted. Dedicated play buttons and long-press song actions are available across online and offline recommendation shelves.
+- Home and Search return to their root screens in one tap while preserving mode, recommendation state and search results.
+- Stabilized playlist opening transitions, placeholder artwork and header gradients.
+
+- Immersive playlist detail headers for local and online collections, artwork, readable duration, search and sorting.
+- Prefer accurately matched synchronized LRCLIB lyrics, preview alternative results and preserve manual selections. Hide the mini lyrics preview when synchronized lyrics are unavailable.
+- Check public GitHub releases from About Laya, with optional background downloading and SHA-256, package, version and signing checks before Android installation.
+
+## 1.2.3
+
+- Corrected duplicated status-bar spacing across navigation destinations.
+- Redesigned Unified Insights, Laya Memories and Rewind with source-aware analytics and PNG exports.
+- Added customizable relative Focus lyric opacity and blur, measured previous-block anchoring and Classic lyric opacity.
+- Refined the shared wavy progress renderer and reorganized Settings into searchable categories.
+- Improved individual artist profiles, player transitions, swipe queue actions, alphabetical navigation and player foreground colors.
+- Added data-preserving listening-history migration and playback measurement improvements.
+
 ## 1.2.2
 
 - Complete online album tracklists and expanded artist profiles, including catalogue identifiers and legacy lookup.

@@ -122,7 +122,7 @@ class OnlineDownloadsTest {
             storedKey = "jiosaavn:555"
         )
         val hours = listOf(
-            OnlineHour(day = today.toString(), hour = 14, trackKey = "jiosaavn:555", listenedMs = 150_000L, estimatedBytes = 0L, plays = 1)
+            OnlineHour(day = today.toString(), hour = 14, trackKey = "jiosaavn:555", listenedMs = 150_000L, downloadedMs = 150_000L, estimatedBytes = 0L, plays = 1)
         )
         val report = calculateUnifiedInsights(
             filter = InsightsSourceFilter.BOTH,

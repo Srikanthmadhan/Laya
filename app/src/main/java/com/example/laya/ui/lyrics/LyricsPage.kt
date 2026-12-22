@@ -59,14 +59,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -75,17 +73,14 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.laya.data.repository.LyricsFetchStatus
 import com.example.laya.domain.model.Lyrics
-import com.example.laya.domain.model.LyricsLine
+import com.example.laya.playback.player.findActiveLyricIndex
 import com.example.laya.domain.model.Song
 import com.example.laya.ui.theme.LocalAccentColor
 import com.example.laya.ui.theme.LocalReducedMotion
@@ -103,29 +98,6 @@ enum class LyricsScrollMode {
 
 internal const val LYRICS_MANUAL_SCROLL_TIMEOUT_MS = 3_000L
 private const val LYRICS_CENTER_ANIMATION_MS = 350
-private const val LYRICS_RESIDUAL_ANIMATION_MS = 160
-private const val LYRICS_SMOOTH_JUMP_THRESHOLD_ITEMS = 8
-
-/**
- * Binary-searches sorted lyric lines for the active index at [effectiveTimeMs],
- * returning -1 when no line has started yet or [lines] is empty.
- */
-internal fun findActiveLyricIndex(lines: List<LyricsLine>, effectiveTimeMs: Long): Int {
-    if (lines.isEmpty() || effectiveTimeMs < lines[0].startMs) return -1
-    var low = 0
-    var high = lines.lastIndex
-    var result = -1
-    while (low <= high) {
-        val mid = (low + high).ushr(1)
-        if (lines[mid].startMs <= effectiveTimeMs) {
-            result = mid
-            low = mid + 1
-        } else {
-            high = mid - 1
-        }
-    }
-    return result
-}
 
 /**
  * Computes the clamped scroll delta in pixels implementing adaptive three-phase anchoring:
@@ -148,7 +120,7 @@ internal fun computeClampedCenterScrollDelta(
     itemSize: Int
 ): Float {
     if (totalItemsCount <= 0) return 0f
-    val viewportCenter = (viewportStartOffset + viewportEndOffset) / 2f
+    val viewportCenter = viewportStartOffset + (viewportEndOffset - viewportStartOffset) * .36f
     val desiredDelta = itemOffset + itemSize / 2f - viewportCenter
 
     return when {
@@ -173,29 +145,40 @@ internal fun computeClampedCenterScrollDelta(
     }
 }
 
-internal fun lyricLineTargetAlpha(
-    isSynced: Boolean,
-    index: Int,
-    activeLineIndex: Int
-): Float {
-    if (!isSynced) return 0.90f
-    if (activeLineIndex < 0) {
-        return when (index) {
-            0 -> 0.58f
-            1 -> 0.44f
-            2 -> 0.34f
-            else -> 0.26f
-        }
+internal data class LyricDepth(val opacity: Float, val blurDp: Float)
+
+internal fun lyricDepth(isSynced: Boolean, index: Int, activeLineIndex: Int,
+    appearance: com.example.laya.data.local.preferences.FocusAppearance = com.example.laya.data.local.preferences.FocusAppearance()): LyricDepth {
+    if (!isSynced || activeLineIndex < 0 || index == activeLineIndex) return LyricDepth(1f, 0f)
+    val position = when (index - activeLineIndex) {
+        -1 -> com.example.laya.data.local.preferences.FocusPosition.PREVIOUS
+        1 -> com.example.laya.data.local.preferences.FocusPosition.NEXT
+        2 -> com.example.laya.data.local.preferences.FocusPosition.NEXT_TWO
+        3 -> com.example.laya.data.local.preferences.FocusPosition.NEXT_THREE
+        else -> if (index < activeLineIndex) com.example.laya.data.local.preferences.FocusPosition.EARLIER
+            else com.example.laya.data.local.preferences.FocusPosition.REMAINING
     }
-    if (index == activeLineIndex) return 1.0f
-    val distance = abs(index - activeLineIndex)
-    return when (distance) {
-        1 -> if (index < activeLineIndex) 0.52f else 0.58f
-        2 -> if (index < activeLineIndex) 0.36f else 0.42f
-        3 -> 0.28f
-        else -> 0.22f
-    }
+    val style = appearance[position]
+    return LyricDepth(style.opacity, style.blurDp)
 }
+
+internal fun classicLyricDepth(isSynced: Boolean, index: Int, activeLineIndex: Int): LyricDepth {
+    if (!isSynced || activeLineIndex < 0) return LyricDepth(1f, 0f)
+    return LyricDepth(when (index - activeLineIndex) {
+        0 -> 1f
+        -1 -> .5f
+        1 -> .8f
+        2 -> .6f
+        3 -> .4f
+        else -> .2f
+    }, 0f)
+}
+
+internal fun lyricLineTargetAlpha(isSynced: Boolean, index: Int, activeLineIndex: Int): Float =
+    lyricDepth(isSynced, index, activeLineIndex).opacity
+
+internal const val ACTIVE_LYRIC_SCALE = 1.06f
+private const val FOCUS_TRANSITION_MS = 220
 
 @Composable
 fun LyricsPage(
@@ -209,7 +192,13 @@ fun LyricsPage(
     onRetryLyricsClick: () -> Unit = {},
     onOffsetChange: (Long) -> Unit,
     onMoreClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    progressive: Boolean = true,
+    activeScaling: Boolean = true,
+    depthBlur: Boolean = true,
+    lyricSize: Int = 24,
+    glowColor: Color = Color.LightGray,
+    focusAppearance: com.example.laya.data.local.preferences.FocusAppearance = com.example.laya.data.local.preferences.FocusAppearance()
 ) {
     if (song == null) return
     val accent = LocalAccentColor.current
@@ -390,22 +379,28 @@ fun LyricsPage(
             snapshotFlow { listState.layoutInfo.viewportSize.height }.first { it > 0 }
         }
 
+        if (progressive) {
+            val previousIndex = (targetIndex - 1).coerceAtLeast(0)
+            val spacing = with(density) { 16.dp.toPx() }
+            val measured = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == previousIndex }
+            if (measured == null) {
+                if (animate && !reducedMotion) listState.animateScrollToItem(previousIndex, 0)
+                else listState.scrollToItem(previousIndex, 0)
+            } else {
+                val delta = measured.offset - listState.layoutInfo.viewportStartOffset - spacing
+                if (abs(delta) > 1.5f) {
+                    if (animate && !reducedMotion) listState.animateScrollBy(delta, tween(LYRICS_CENTER_ANIMATION_MS, easing = LinearOutSlowInEasing))
+                    else listState.scrollBy(delta)
+                }
+            }
+            return
+        }
+
         val initialLayout = listState.layoutInfo
         val initialItem = initialLayout.visibleItemsInfo.firstOrNull { it.index == targetIndex }
 
         if (initialItem == null) {
-            val firstVisible = initialLayout.visibleItemsInfo.firstOrNull()?.index ?: listState.firstVisibleItemIndex
-            val lastVisible = initialLayout.visibleItemsInfo.lastOrNull()?.index ?: firstVisible
-            val itemDistance = when {
-                targetIndex < firstVisible -> firstVisible - targetIndex
-                targetIndex > lastVisible -> targetIndex - lastVisible
-                else -> 0
-            }
-            if (animate && !reducedMotion && itemDistance in 1..LYRICS_SMOOTH_JUMP_THRESHOLD_ITEMS) {
-                listState.animateScrollToItem(targetIndex, 0)
-            } else {
-                listState.scrollToItem(targetIndex, 0)
-            }
+            listState.scrollToItem(targetIndex, 0)
 
             if (listState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
                 snapshotFlow {
@@ -464,17 +459,7 @@ fun LyricsPage(
             itemSize = settledItem.size
         )
         if (abs(residualDelta) > 2f) {
-            if (animate && !reducedMotion) {
-                listState.animateScrollBy(
-                    value = residualDelta,
-                    animationSpec = tween(
-                        durationMillis = LYRICS_RESIDUAL_ANIMATION_MS,
-                        easing = LinearOutSlowInEasing
-                    )
-                )
-            } else {
-                listState.scrollBy(residualDelta)
-            }
+            listState.scrollBy(residualDelta)
         }
     }
 
@@ -496,6 +481,8 @@ fun LyricsPage(
         viewportHeightPx,
         viewportWidthPx,
         density.fontScale,
+        lyricSize,
+        progressive,
         forceCenterToken
     ) {
         if (!lyrics.isSynced || viewportHeightPx <= 0) return@LaunchedEffect
@@ -578,7 +565,7 @@ fun LyricsPage(
                 IconButton(onClick = onSearchLyricsClick) {
                     Icon(
                         imageVector = Icons.Default.Search,
-                        contentDescription = "Search Lyrics",
+                        contentDescription = "Change Lyrics",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -665,33 +652,13 @@ fun LyricsPage(
                     }
                     .testTag("lyrics-viewport")
             ) {
-                val edgeFadeModifier = if (lyrics.isSynced) {
-                    Modifier
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0.0f to if (listState.canScrollBackward) Color.Transparent else Color.Black,
-                                    0.08f to Color.Black,
-                                    0.92f to Color.Black,
-                                    1.0f to if (listState.canScrollForward) Color.Transparent else Color.Black
-                                ),
-                                blendMode = BlendMode.DstIn
-                            )
-                        }
-                } else {
-                    Modifier
-                }
-
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .nestedScroll(nestedScrollConnection)
-                        .then(edgeFadeModifier)
                         .testTag("lyrics-list"),
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
+                    contentPadding = PaddingValues(horizontal = with(density) { (viewportWidthPx.toDp() * 0.055f).coerceIn(20.dp, 80.dp) }, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     itemsIndexed(
@@ -699,22 +666,15 @@ fun LyricsPage(
                         key = { index, line -> "${lyrics.songKey}_${index}_${line.startMs}" }
                     ) { index, line ->
                         val isActive = lyrics.isSynced && index == activeLineIndex
-                        val targetAlpha = lyricLineTargetAlpha(
-                            isSynced = lyrics.isSynced,
-                            index = index,
-                            activeLineIndex = activeLineIndex
-                        )
-
-                        val alpha by animateFloatAsState(
-                            targetValue = targetAlpha,
-                            animationSpec = tween(if (reducedMotion) 0 else 280),
-                            label = "lyricAlpha"
-                        )
+                        val focus = progressive && lyrics.isSynced && activeLineIndex >= 0 &&
+                            scrollMode != LyricsScrollMode.MANUAL_SCROLL
+                        val depth = if (focus) lyricDepth(true, index, activeLineIndex, focusAppearance)
+                            else if (scrollMode == LyricsScrollMode.MANUAL_SCROLL && progressive) LyricDepth(if (isActive) 1f else .9f, 0f)
+                            else classicLyricDepth(lyrics.isSynced, index, activeLineIndex)
 
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .alpha(alpha)
                                 .clickable(enabled = lyrics.isSynced) {
                                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                     manualCooldownElapsed = false
@@ -725,30 +685,30 @@ fun LyricsPage(
                                 .padding(vertical = 4.dp)
                                 .testTag("lyrics-line-$index")
                         ) {
-                            if (line.words.isNotEmpty()) {
-                                WordHighlightedLine(
-                                    line = line,
-                                    currentTimeMs = effectiveTimeMs,
-                                    accentColor = accent,
-                                    highlight = isActive
-                                )
-                            } else {
-                                Text(
-                                    text = line.text,
-                                    style = MaterialTheme.typography.displayMedium.copy(
-                                        fontSize = 24.sp,
-                                        lineHeight = 34.sp,
-                                        textDirection = TextDirection.Content
-                                    ),
-                                    textAlign = TextAlign.Start,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isActive) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
+                            val size = lyricSize + if (viewportWidthPx > with(density) { 600.dp.toPx() }) 6 else 0
+                            FocusLyricLine(
+                                text = line.text,
+                                size = size,
+                                depth = depth,
+                                active = isActive,
+                                enlarge = focus && activeScaling,
+                                blurEnabled = focus && depthBlur,
+                                reducedMotion = reducedMotion
+                            )
+
                         }
                     }
                 }
             }
+        }
+
+        val firstStart = lyrics.lines.first().startMs
+        val gap = lyrics.isSynced && ((firstStart >= 4000 && effectiveTimeMs < firstStart) ||
+            (lyrics.lines.getOrNull(activeLineIndex)?.let { it.text.isBlank() && it.endMs - it.startMs >= 4000 } == true))
+        if (gap) {
+            val count = if (reducedMotion) 3 else 1 + (effectiveTimeMs.coerceAtLeast(0) / 450 % 3).toInt()
+            Text("\u2022".repeat(count), Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                color = glowColor, maxLines = 1)
         }
 
         AnimatedVisibility(
@@ -831,39 +791,51 @@ private fun LyricsEmptyState(
 }
 
 @Composable
-fun WordHighlightedLine(
-    line: LyricsLine,
-    currentTimeMs: Long,
-    accentColor: Color,
-    highlight: Boolean = true
+internal fun FocusLyricLine(
+    text: String,
+    size: Int,
+    depth: LyricDepth,
+    active: Boolean,
+    enlarge: Boolean,
+    blurEnabled: Boolean,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier
 ) {
-    val activeBaseColor = MaterialTheme.colorScheme.onBackground
-    val upcomingColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-    val styledLine = buildAnnotatedString {
-        line.words.forEachIndexed { idx, word ->
-            val isWordActive = currentTimeMs in word.startMs..word.endMs
-            val isWordPast = currentTimeMs > word.endMs
-            val color = when {
-                !highlight -> activeBaseColor
-                isWordActive -> accentColor
-                isWordPast -> activeBaseColor
-                else -> upcomingColor
-            }
-            withStyle(SpanStyle(color = color)) {
-                append(word.word)
-                if (idx < line.words.lastIndex) append(" ")
-            }
+    val duration = if (reducedMotion) 0 else FOCUS_TRANSITION_MS
+    val canBlur = blurEnabled && !reducedMotion && android.os.Build.VERSION.SDK_INT >= 31
+    val opacity = animateFloatAsState(depth.opacity, tween(duration), label = "Lyric opacity")
+    val radius = animateFloatAsState(if (canBlur) depth.blurDp else 0f, tween(duration), label = "Lyric depth")
+    val scale = animateFloatAsState(
+        if (active && enlarge && !reducedMotion) ACTIVE_LYRIC_SCALE else 1f,
+        tween(duration), label = "Lyric scale"
+    )
+    FocusLyricText(
+        text = text,
+        size = size,
+        modifier = modifier.padding(end = if (enlarge) 16.dp else 0.dp).graphicsLayer {
+            // A newly active line is immediately clear, even during a rapid seek.
+            alpha = if (active) 1f else opacity.value
+            scaleX = scale.value
+            scaleY = scale.value
+            transformOrigin = TransformOrigin(0f, .5f)
+            val radiusPx = if (active || !canBlur) 0f else radius.value.dp.toPx()
+            renderEffect = if (radiusPx > 0f) BlurEffect(radiusPx, radiusPx, TileMode.Decal) else null
         }
-    }
+    )
+}
+
+@Composable
+internal fun FocusLyricText(text: String, size: Int, modifier: Modifier = Modifier) {
     Text(
-        text = styledLine,
+        text = text,
+        color = Color.White,
         style = MaterialTheme.typography.displayMedium.copy(
-            fontSize = 24.sp,
-            lineHeight = 34.sp,
-            textDirection = TextDirection.Content
+            fontSize = size.sp,
+            lineHeight = (size * 1.42f).sp,
+            fontWeight = FontWeight.Bold,
+            textDirection = TextDirection.Content,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Default
         ),
-        textAlign = TextAlign.Start,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     )
 }

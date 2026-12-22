@@ -29,7 +29,8 @@ import java.io.IOException
 internal class OnlineDataSource(
     context: Context,
     repository: LayaMusicRepository,
-    private val downloadManager: LayaDownloadManager? = null
+    private val downloadManager: LayaDownloadManager? = null,
+    private val onTransportOpened: (String, Int) -> Unit = { _, _ -> }
 ) : DataSource {
     private val local = DefaultDataSource.Factory(context).createDataSource()
     private val audio = DefaultHttpDataSource.Factory()
@@ -62,7 +63,9 @@ internal class OnlineDataSource(
             stableUri = dataSpec.uri
             openedTrackId = id
             openedBitrate = 0
-            return local.open(dataSpec.withUri(Uri.fromFile(localDownloaded)))
+            val length = local.open(dataSpec.withUri(Uri.fromFile(localDownloaded)))
+            onTransportOpened("${LayaOnlineTrack.KEY_PREFIX}$id", 0)
+            return length
         }
         active = audio
         stableUri = dataSpec.uri
@@ -79,6 +82,7 @@ internal class OnlineDataSource(
                 }
                 openedTrackId = id
                 openedBitrate = stream.bitrate
+                onTransportOpened("${LayaOnlineTrack.KEY_PREFIX}$id", stream.bitrate)
                 LayaDiagnostics.record(Event.MEDIA_OPEN, code = audio.responseCode)
                 return length
             } catch (error: IOException) {

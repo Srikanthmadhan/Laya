@@ -2,8 +2,12 @@ package com.example.laya.ui.player
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.Transition
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -43,25 +47,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.laya.domain.model.Song
 import com.example.laya.ui.common.ArtworkImage
-import com.example.laya.ui.theme.GlassBackgroundAmoled
-import com.example.laya.ui.theme.GlassBackgroundDark
-import com.example.laya.ui.theme.GlassBackgroundLight
-import com.example.laya.ui.theme.GlassBorderDark
-import com.example.laya.ui.theme.GlassBorderLight
-import com.example.laya.ui.theme.harmonyAccent
 import com.example.laya.ui.theme.LocalReducedMotion
-import com.example.laya.ui.theme.LocalThemeConfig
-import com.example.laya.ui.theme.ThemeMode
-import com.example.laya.ui.theme.glassmorphic
 
 @Composable
-fun MiniPlayer(
+internal fun MiniPlayer(
     song: Song?,
     isPlaying: Boolean,
     isBuffering: Boolean = false,
@@ -73,69 +70,58 @@ fun MiniPlayer(
     onSkipPrevious: () -> Unit,
     onToggleLike: () -> Unit,
     onQueueClick: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    playerTransition: Transition<Boolean>,
+    sharedPlayerScope: SharedTransitionScope,
+    artworkPalette: ArtworkSurface,
+    backgroundMode: String
 ) {
-    AnimatedVisibility(
-        visible = song != null,
-        enter = slideInVertically(initialOffsetY = { it }),
-        exit = slideOutVertically(targetOffsetY = { it }),
-        modifier = modifier
+    if (song == null) return
+    // The slot never collapses when the shared panel leaves the Scaffold.
+    Box(modifier.fillMaxWidth().height(72.dp)) {
+    playerTransition.AnimatedVisibility(
+        visible = { !it }, enter = EnterTransition.None, exit = ExitTransition.None
     ) {
-        if (song == null) return@AnimatedVisibility
-
-        val themeConfig = LocalThemeConfig.current
-        val accent = harmonyAccent(song?.isOnline == true)
+        val panel = with(sharedPlayerScope) { playerPanel(this@AnimatedVisibility) }
+        val cover = with(sharedPlayerScope) { playerCover(this@AnimatedVisibility, song.stableSongKey) }
+        PlayerTheme {
+        val accent = PlayerColors.primary
         val reducedMotion = LocalReducedMotion.current
         val view = LocalView.current
-
-        val isDark = when (themeConfig.themeMode) {
-            ThemeMode.SYSTEM -> MaterialTheme.colorScheme.background.red < 0.5f
-            ThemeMode.DARK, ThemeMode.AMOLED -> true
-            ThemeMode.LIGHT -> false
-        }
-
-        val bgColor = when (themeConfig.themeMode) {
-            ThemeMode.AMOLED -> GlassBackgroundAmoled
-            ThemeMode.LIGHT -> GlassBackgroundLight
-            else -> GlassBackgroundDark
-        }
-
-        val borderColor = if (isDark) GlassBorderDark else GlassBorderLight
+        val bgColor = if (backgroundMode == "AMOLED Black") Color.Black else artworkPalette.field
 
         var swipeOffset by remember { mutableFloatStateOf(0f) }
-        val draggableState = rememberDraggableState { delta ->
-            swipeOffset += delta
-            if (swipeOffset < -80f) {
-                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                onSkipNext()
-                swipeOffset = 0f
-            } else if (swipeOffset > 80f) {
-                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                onSkipPrevious()
-                swipeOffset = 0f
-            }
-        }
+        val swipeThreshold = with(LocalDensity.current) { 64.dp.toPx() }
+        val draggableState = rememberDraggableState { delta -> swipeOffset += delta }
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                .then(panel)
                 .height(64.dp)
-                .glassmorphic(
-                    backgroundColor = bgColor,
-                    borderColor = borderColor,
-                    blurRadius = 24.dp,
-                    shape = RoundedCornerShape(16.dp),
-                    borderWidth = 1.dp,
-                    reducedMotion = reducedMotion
-                )
+                .testTag("mini-player")
+                .clip(RoundedCornerShape(16.dp))
+                .background(bgColor)
+                .border(1.dp, PlayerColors.divider, RoundedCornerShape(16.dp))
                 .clickable {
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     onExpand()
                 }
                 .draggable(
                     state = draggableState,
-                    orientation = Orientation.Horizontal
+                    orientation = Orientation.Horizontal,
+                    onDragStarted = { swipeOffset = 0f },
+                    onDragStopped = {
+                        if (swipeOffset < -swipeThreshold) {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onSkipNext()
+                        } else if (swipeOffset > swipeThreshold) {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onSkipPrevious()
+                        }
+                        swipeOffset = 0f
+                    }
                 )
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -154,6 +140,8 @@ fun MiniPlayer(
                 ) {
                     ArtworkImage(
                         artworkUri = song.artworkUri,
+                        modifier = cover,
+                        playerArtwork = true,
                         size = 46.dp,
                         shape = RoundedCornerShape(10.dp)
                     )
@@ -247,6 +235,8 @@ fun MiniPlayer(
                 }
             }
         }
+    }
+    }
     }
 }
 

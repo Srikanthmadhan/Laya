@@ -31,6 +31,23 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class OnlineStreamingSmokeTest {
     @Test
+    fun collaborationCreditsResolveDistinctLiveArtistProfiles() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("liveOnline") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = LayaMusicRepository(PreferenceManager(context), context)
+        val page = withTimeout(35_000) { repository.searchSongs("Munbe Vaa Shreya Ghoshal", 1).getOrThrow() }
+        val song = page.songs.first { it.title.equals("Munbe Vaa", ignoreCase = true) }
+        val credits = withTimeout(35_000) { repository.artistCredits(song) }.filter { it.id != null }
+        assertTrue("Expected distinct credited artist identities", credits.map { it.id }.distinct().size >= 2)
+        val selected = credits.first { it.id != credits.first().id }
+        for (credit in listOf(selected, credits.first(), selected)) {
+            val profile = withTimeout(35_000) { repository.artistProfile(credit.id, credit.name, song.stableSongKey).getOrThrow() }
+            assertEquals(credit.id, profile.artist.id)
+            assertTrue(profile.artist.name.isNotBlank())
+        }
+    }
+
+    @Test
     fun lossOfInternetProducesRetryableFailure() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("networkUnavailable") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

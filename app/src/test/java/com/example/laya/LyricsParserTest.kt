@@ -76,7 +76,7 @@ class LyricsParserTest {
         val parsed = LyricsParser.parse("song_4", lrc, isLrcFile = true)
         assertEquals(1, parsed.lines.size)
         val line = parsed.lines[0]
-        assertEquals("Hello World", line.text)
+        assertEquals(" Hello  World", line.text)
         assertEquals(2, line.words.size)
         assertEquals("Hello", line.words[0].word)
         assertEquals("World", line.words[1].word)

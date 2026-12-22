@@ -93,6 +93,8 @@ fun HomeScreen(
     onSongClick: (Song) -> Unit = {},
     onCollectionPlay: (List<Song>, String) -> Unit = { _, _ -> },
     onResumeOffline: (() -> Unit)? = null,
+    onRecommendationAlbum: (Song) -> Unit = { onAlbumClick(Album.generateKey(it.albumId, it.album, it.artist)) },
+    onRecommendationMore: (Song) -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
     modifier: Modifier = Modifier
 ) {
@@ -179,6 +181,8 @@ fun HomeScreen(
                     shelf = shelf,
                     onPlayMix = { onCollectionPlay(shelf.songs, shelf.title) },
                     onSongClick = onSongClick,
+                    onAlbumClick = onRecommendationAlbum,
+                    onMore = onRecommendationMore,
                     onWhyClick = { explainSong = it }
                 )
             }
@@ -360,6 +364,8 @@ private fun ResonanceMixShelf(
     shelf: ResonanceShelf,
     onPlayMix: () -> Unit,
     onSongClick: (Song) -> Unit,
+    onAlbumClick: (Song) -> Unit,
+    onMore: (Song) -> Unit,
     onWhyClick: (Song) -> Unit
 ) {
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
@@ -382,23 +388,7 @@ private fun ResonanceMixShelf(
         }
         LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(shelf.songs, key = { "${shelf.id}:${it.stableSongKey}" }) { song ->
-                Column(Modifier.width(128.dp).clickable { onSongClick(song) }) {
-                    ArtworkImage(song.artworkUri, size = 128.dp, shape = RoundedCornerShape(12.dp))
-                    Text(
-                        song.title,
-                        modifier = Modifier.padding(top = 6.dp),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        song.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                com.example.laya.ui.common.RecommendationSongCard(song, onAlbumClick, onSongClick, onMore) {
                     if (shelf.explanations.containsKey(song.stableSongKey)) {
                         Text(
                             "Why this song?",

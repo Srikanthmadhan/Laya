@@ -91,13 +91,13 @@ class LayaPlayerManager @Inject constructor(
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             _isBuffering.value = player.playbackState == Player.STATE_BUFFERING
-            _currentPositionMs.value = player.currentPosition
-            _bufferedPosition.value = player.bufferedPosition
+            _currentPositionMs.value = player.currentPosition.coerceAtLeast(0L)
+            _bufferedPosition.value = player.bufferedPosition.coerceAtLeast(0L)
             _durationMs.value = player.duration.coerceAtLeast(0L)
             _isPlaying.value = player.isPlaying
-            if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) {
+            if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) || events.contains(Player.EVENT_IS_LOADING_CHANGED)) {
                 handler.removeCallbacks(positionUpdateRunnable)
-                if (player.isPlaying) handler.post(positionUpdateRunnable)
+                if (player.isPlaying || player.isLoading) handler.post(positionUpdateRunnable)
             }
         }
     }
@@ -105,16 +105,16 @@ class LayaPlayerManager @Inject constructor(
     private val positionUpdateRunnable = object : Runnable {
         override fun run() {
             mediaController?.let { controller ->
-                if (controller.isPlaying) {
-                    val pos = controller.currentPosition
+                if (controller.isPlaying || controller.isLoading) {
+                    val pos = controller.currentPosition.coerceAtLeast(0L)
                     _currentPositionMs.value = pos
-                    _bufferedPosition.value = controller.bufferedPosition
+                    _bufferedPosition.value = controller.bufferedPosition.coerceAtLeast(0L)
                     val dur = controller.duration.coerceAtLeast(0L)
                     _durationMs.value = dur
 
                 }
             }
-            if (mediaController?.isPlaying == true) handler.postDelayed(this, 300L)
+            if (mediaController?.let { it.isPlaying || it.isLoading } == true) handler.postDelayed(this, 300L)
         }
     }
 
@@ -155,7 +155,8 @@ class LayaPlayerManager @Inject constructor(
         scope.launch {
             queueManager.activeSnapshot.map { it.currentItem?.queueItemId }.distinctUntilChanged().collect { id ->
                 if (id != null) {
-                    _currentPositionMs.value = mediaController?.currentPosition ?: 0L
+                    _currentPositionMs.value = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                    _bufferedPosition.value = mediaController?.bufferedPosition?.coerceAtLeast(0L) ?: 0L
                     _durationMs.value = mediaController?.duration?.coerceAtLeast(0L) ?: 0L
                 }
             }
@@ -184,7 +185,8 @@ class LayaPlayerManager @Inject constructor(
                     controller.addListener(playerListener)
                     _connectionState.value = ConnectionState.CONNECTED
                     _isPlaying.value = controller.isPlaying
-                    _currentPositionMs.value = controller.currentPosition
+                    _currentPositionMs.value = controller.currentPosition.coerceAtLeast(0L)
+                    _bufferedPosition.value = controller.bufferedPosition.coerceAtLeast(0L)
                     _durationMs.value = controller.duration.coerceAtLeast(0L)
                     if (controller.isPlaying) handler.post(positionUpdateRunnable)
                 } catch (failure: Exception) {

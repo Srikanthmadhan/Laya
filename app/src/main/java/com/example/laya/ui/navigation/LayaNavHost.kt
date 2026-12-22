@@ -1,6 +1,9 @@
 package com.example.laya.ui.navigation
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
@@ -72,6 +75,9 @@ fun LayaNavHost(
     soundStudioManager: SoundStudioManager,
     audioProcessor: LayaAudioProcessor,
     onResumeOffline: (() -> Unit)? = null,
+    onQueuePlaylist: ((List<Song>) -> Unit)? = null,
+    homeRootReset: Int = 0,
+    searchRootReset: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val currentHomeSource = rememberUpdatedState(homeSource)
@@ -79,21 +85,22 @@ fun LayaNavHost(
     val reducedMotion = LocalReducedMotion.current
     val enterAnim = tween<Float>(if (reducedMotion) 0 else 150)
     val exitAnim = tween<Float>(if (reducedMotion) 0 else 120)
+    val playlistRoutes = setOf(NavRoute.PlaylistDetail.route, NavRoute.OnlinePlaylist.route)
     NavHost(
         navController = navController,
         startDestination = BottomTab.Home.route,
-        enterTransition = { fadeIn(enterAnim) },
-        exitTransition = { fadeOut(exitAnim) },
-        popEnterTransition = { fadeIn(enterAnim) },
-        popExitTransition = { fadeOut(exitAnim) },
+        enterTransition = { if (targetState.destination.route in playlistRoutes || targetState.arguments?.getString("highlight") != null) EnterTransition.None else fadeIn(enterAnim) },
+        exitTransition = { if (targetState.destination.route in playlistRoutes || targetState.arguments?.getString("highlight") != null) ExitTransition.None else fadeOut(exitAnim) },
+        popEnterTransition = { if (initialState.destination.route in playlistRoutes || initialState.arguments?.getString("highlight") != null) EnterTransition.None else fadeIn(enterAnim) },
+        popExitTransition = { if (initialState.destination.route in playlistRoutes || initialState.arguments?.getString("highlight") != null) ExitTransition.None else fadeOut(exitAnim) },
         modifier = modifier.fillMaxSize()
     ) {
         composable(BottomTab.Home.route) {
             val source = currentHomeSource.value
-            val accent = harmonyAccent(source == HomeSource.ONLINE)
             val sourceState = rememberSaveableStateHolder()
+            val accent = harmonyAccent(source == HomeSource.ONLINE)
             HarmonyAccentScope(online = source == HomeSource.ONLINE) {
-                Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                com.example.laya.ui.theme.BrandHeader(Modifier.fillMaxSize().statusBarsPadding()) {
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                         HomeSource.entries.forEachIndexed { index, option ->
                             SegmentedButton(
@@ -117,6 +124,8 @@ fun LayaNavHost(
                                 onPlaylistClick = { navController.navigate(NavRoute.PlaylistDetail.createRoute(it)) },
                                 onFolderClick = { navController.navigate(NavRoute.FolderDetail.createRoute(it)) },
                                 onAlbumClick = { navController.navigate(NavRoute.AlbumDetail.createRoute(it)) },
+                                onRecommendationAlbum = { navController.navigate(recommendationAlbumRoute(it)) { launchSingleTop = true } },
+                                onRecommendationMore = onTrackMoreClick,
                                 onSongClick = onSongPlay,
                                 onCollectionPlay = onCollectionPlay
                             )
@@ -125,7 +134,11 @@ fun LayaNavHost(
                                 onCollectionPlay = onCollectionPlay,
                                 onCollectionPlayAt = onCollectionPlayAt,
                                 onSettings = { navController.navigate(NavRoute.Settings.route) },
-                                applyStatusBarPadding = false
+                                applyStatusBarPadding = false,
+                                rootReset = homeRootReset,
+                                onRecommendationAlbum = { navController.navigate(recommendationAlbumRoute(it)) { launchSingleTop = true } },
+                                onRecommendationMore = onTrackMoreClick,
+                                onOpenPlaylistDetail = { navController.navigate(NavRoute.OnlinePlaylist.createRoute(it)) }
                             )
                         }
                     }
@@ -151,7 +164,8 @@ fun LayaNavHost(
                 onFolderClick = { folder ->
                     navController.navigate(NavRoute.FolderDetail.createRoute(folder))
                 },
-                onTrackMoreClick = onTrackMoreClick
+                onTrackMoreClick = onTrackMoreClick,
+                rootReset = searchRootReset
             )
         }
 
@@ -184,74 +198,87 @@ fun LayaNavHost(
         }
 
         composable(NavRoute.LegacyOnline.route) {
-            OnlineScreen(onSongClick = onSongPlay, onCollectionPlay = onCollectionPlay, onCollectionPlayAt = onCollectionPlayAt, onSettings = { navController.navigate(NavRoute.Settings.route) })
+            OnlineScreen(onSongClick = onSongPlay, onCollectionPlay = onCollectionPlay, onCollectionPlayAt = onCollectionPlayAt, onSettings = { navController.navigate(NavRoute.Settings.route) },
+                onRecommendationAlbum = { navController.navigate(recommendationAlbumRoute(it)) { launchSingleTop = true } },
+                onRecommendationMore = onTrackMoreClick)
         }
 
         composable(NavRoute.OnlineLibrary.route) {
             OnlineScreen(onSongPlay, onCollectionPlay, { navController.navigate(NavRoute.Settings.route) },
                 onCollectionPlayAt = onCollectionPlayAt,
-                initialPage = OnlinePage.PLAYLISTS, onExit = { navController.popBackStack() })
+                onRecommendationAlbum = { navController.navigate(recommendationAlbumRoute(it)) { launchSingleTop = true } },
+                onRecommendationMore = onTrackMoreClick,
+                initialPage = OnlinePage.PLAYLISTS, onOpenPlaylistDetail = { navController.navigate(NavRoute.OnlinePlaylist.createRoute(it)) }, onExit = { navController.popBackStack() })
         }
 
         composable(NavRoute.OnlinePlaylist.route) { entry ->
             val id = entry.arguments?.getString("playlistId") ?: return@composable
             OnlineScreen(onSongPlay, onCollectionPlay, { navController.navigate(NavRoute.Settings.route) },
                 onCollectionPlayAt = onCollectionPlayAt,
+                onRecommendationAlbum = { navController.navigate(recommendationAlbumRoute(it)) { launchSingleTop = true } },
+                onRecommendationMore = onTrackMoreClick,
                 initialPage = OnlinePage.PLAYLISTS, initialPlaylistId = id,
+                modifier = Modifier.background(MaterialTheme.colorScheme.background),
                 onExit = { navController.popBackStack() })
         }
 
-        composable(NavRoute.OnlineCollection.route) { entry ->
+        composable(NavRoute.OnlineCollection.route,
+            arguments = listOf(navArgument("highlight") { type = NavType.StringType; nullable = true; defaultValue = null })
+        ) { entry ->
             val key = entry.arguments?.getString("collectionKey") ?: return@composable
             val kind = CollectionKind.entries.firstOrNull { it.name == entry.arguments?.getString("kind") }
                 ?: return@composable
             OnlineScreen(onSongPlay, onCollectionPlay, { navController.navigate(NavRoute.Settings.route) },
                 onCollectionPlayAt = onCollectionPlayAt,
-                initialCollection = kind to key, onExit = { navController.popBackStack() })
+                onRecommendationAlbum = { navController.navigate(recommendationAlbumRoute(it)) { launchSingleTop = true } },
+                onRecommendationMore = onTrackMoreClick,
+                initialCollection = kind to key, highlightedTrackKey = entry.arguments?.getString("highlight"),
+                modifier = Modifier.background(MaterialTheme.colorScheme.background),
+                onExit = { navController.popBackStack() })
         }
 
         composable(BottomTab.Insights.route) {
             var insightsFilter by rememberSaveable { mutableStateOf(InsightsSourceFilter.BOTH) }
-            val sourceState = rememberSaveableStateHolder()
             val onlineAccent = insightsFilter == InsightsSourceFilter.ONLINE
             val accent = harmonyAccent(onlineAccent)
             HarmonyAccentScope(online = onlineAccent) {
                 Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-                        InsightsSourceFilter.entries.forEachIndexed { index, option ->
-                            SegmentedButton(
-                                selected = insightsFilter == option,
-                                onClick = { insightsFilter = option },
-                                shape = SegmentedButtonDefaults.itemShape(index, InsightsSourceFilter.entries.size),
-                                colors = SegmentedButtonDefaults.colors(
-                                    activeContainerColor = accent,
-                                    activeContentColor = MaterialTheme.colorScheme.onPrimary
-                                )
-                            ) { Text(option.label, maxLines = 1) }
+                    UnifiedInsightsScreen(
+                        sourceFilter = insightsFilter,
+                        onSourceChange = { insightsFilter = it },
+                        onRankedClick = { section, item ->
+                            item.representativeSong?.let { song ->
+                                when (section) {
+                                    "Top songs" -> if (song.isAvailable) onSongPlay(song)
+                                    "Top albums" -> {
+                                        if (song.isOnline) {
+                                            val title = song.album.trim().lowercase(java.util.Locale.ROOT)
+                                            val key = song.catalogueAlbumId?.let { "album:$it" }
+                                                ?: "legacy:${title.length}:$title:${song.artworkUri.orEmpty()}"
+                                            navController.navigate(NavRoute.OnlineCollection.createRoute(CollectionKind.ALBUM.name, key))
+                                        } else navController.navigate(NavRoute.AlbumDetail.createRoute(
+                                            com.example.laya.domain.model.Album.generateKey(song.albumId, song.album, song.artist)))
+                                    }
+                                    "Top artists" -> {
+                                        if (song.isOnline) {
+                                            val name = song.artist.trim().lowercase(java.util.Locale.ROOT)
+                                            val key = song.catalogueArtistId?.let { "artist:$it" } ?: "legacy-artist:${name.length}:$name"
+                                            navController.navigate(NavRoute.OnlineCollection.createRoute(CollectionKind.ARTIST.name, key))
+                                        } else {
+                                            val credit = com.example.laya.domain.parser.ArtistCreditParser.parse(song.artist, song.title)
+                                                .firstOrNull { com.example.laya.playback.player.catalogText(it.name) == item.key }
+                                            credit?.let { navController.navigate(NavRoute.ArtistDetail.createRoute(it.key)) }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        onRecapPeriod = { start, end ->
+                            navController.currentBackStackEntry?.savedStateHandle?.set("rewindStart", start.toString())
+                            navController.currentBackStackEntry?.savedStateHandle?.set("rewindEnd", end.toString())
+                            navController.navigate(NavRoute.RecapStudio.createRoute(insightsFilter.name))
                         }
-                    }
-                    if (insightsFilter != InsightsSourceFilter.BOTH) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            androidx.compose.material3.FilledTonalButton(
-                                onClick = { navController.navigate(NavRoute.RecapStudio.createRoute(insightsFilter.name)) }
-                            ) { Text("Create Recap") }
-                        }
-                    }
-                    sourceState.SaveableStateProvider(insightsFilter.name) {
-                        when (insightsFilter) {
-                            InsightsSourceFilter.OFFLINE -> InsightsScreen(applyStatusBarPadding = false)
-                            InsightsSourceFilter.ONLINE -> com.example.laya.ui.online.OnlineInsightsHost(
-                                onSongClick = onSongPlay,
-                                onCollectionPlay = onCollectionPlay
-                            )
-                            InsightsSourceFilter.BOTH -> UnifiedInsightsScreen(
-                                onCreateRecap = { navController.navigate(NavRoute.RecapStudio.createRoute(InsightsSourceFilter.BOTH.name)) }
-                            )
-                        }
-                    }
+                    )
                 }
             }
         }
@@ -262,6 +289,11 @@ fun LayaNavHost(
                 ?: InsightsSourceFilter.BOTH
             com.example.laya.ui.insights.RecapStudioScreen(
                 initialSource = initialSource,
+                initialDates = navController.previousBackStackEntry?.savedStateHandle?.let { handle ->
+                    val start = handle.get<String>("rewindStart")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+                    val end = handle.get<String>("rewindEnd")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+                    if (start != null && end != null) start to end else null
+                },
                 onBackClick = { navController.popBackStack() }
             )
         }
@@ -270,6 +302,9 @@ fun LayaNavHost(
             SettingsScreen(
                 onBackClick = { navController.popBackStack() },
                 onOpenSoundStudio = { navController.navigate(NavRoute.SoundStudio.route) },
+                onOpenInsights = { navController.navigate(BottomTab.Insights.route) },
+                onOpenLibrary = { navController.navigate(BottomTab.Library.route) },
+                onOpenOnlinePlaylists = { navController.navigate(NavRoute.OnlineLibrary.route) },
                 onNavigateIconAudit = if (BuildConfig.DEBUG) {
                     { navController.navigate(NavRoute.IconAudit.route) }
                 } else null
@@ -294,12 +329,15 @@ fun LayaNavHost(
 
         composable(
             route = NavRoute.AlbumDetail.route,
-            arguments = listOf(navArgument("albumKey") { type = NavType.StringType })
+            arguments = listOf(navArgument("albumKey") { type = NavType.StringType },
+                navArgument("highlight") { type = NavType.StringType; nullable = true; defaultValue = null })
         ) { backStackEntry ->
             val encodedKey = backStackEntry.arguments?.getString("albumKey") ?: ""
             val albumKey = runCatching { URLDecoder.decode(encodedKey, "UTF-8") }.getOrDefault(encodedKey)
             DetailScreen(
                 type = DetailType.AlbumDetail(albumKey),
+                highlightedTrackKey = backStackEntry.arguments?.getString("highlight"),
+                modifier = Modifier.background(MaterialTheme.colorScheme.background),
                 onBackClick = { navController.popBackStack() },
                 onSongClick = onSongPlay,
                 onPlayAll = onCollectionPlay,
@@ -339,12 +377,15 @@ fun LayaNavHost(
             val playlistId = backStackEntry.arguments?.getLong("playlistId") ?: 0L
             DetailScreen(
                 type = DetailType.PlaylistDetail(playlistId),
+                modifier = Modifier.background(MaterialTheme.colorScheme.background),
                 onBackClick = { navController.popBackStack() },
                 onSongClick = onSongPlay,
                 onPlayAll = onCollectionPlay,
                 onShuffleAll = onCollectionPlay,
                 onCollectionPlayAt = onCollectionPlayAt,
                 onTrackMoreClick = onTrackMoreClick,
+                onQueuePlaylist = onQueuePlaylist,
+                onFindSongs = { navController.navigate(BottomTab.Search.route) },
                 onAlbumClick = { nextKey ->
                     navController.navigate(NavRoute.AlbumDetail.createRoute(nextKey))
                 }

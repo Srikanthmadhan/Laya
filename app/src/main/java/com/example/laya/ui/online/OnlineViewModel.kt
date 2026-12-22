@@ -96,13 +96,12 @@ class OnlineViewModel @Inject constructor(
         resonance.resetVersion,
         resonance.personalizationEnabled,
         refreshTrigger
-    ) { data, offline, _, _, refresh ->
-        Triple(data, offline, refresh)
-    }.distinctUntilChangedBy { (data, offline, refresh) ->
-        listOf(data.recentTracks.firstOrNull(), data.favourites.take(3), data.hidden, offline, refresh)
-    }.mapLatest { (data, offline, _) ->
-        if (offline) emptyList<DiscoveryShelf>() else discovery.shelves(data)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    ) { data, offline, reset, personalized, refresh ->
+        Triple(data, offline, listOf(data.recentTracks.firstOrNull(), data.favourites.take(3), data.hidden, offline, reset, personalized, refresh))
+    }.distinctUntilChangedBy { it.third }
+        .mapLatest { (data, offline, _) ->
+            if (offline) emptyList<DiscoveryShelf>() else discovery.shelves(data)
+        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     internal fun insights(period: InsightPeriod, custom: InsightRange?) = kotlinx.coroutines.flow.flow {
         val today = LocalDate.now()

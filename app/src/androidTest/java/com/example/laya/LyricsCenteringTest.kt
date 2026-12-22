@@ -96,7 +96,7 @@ class LyricsCenteringTest {
     private fun assertLineCentered(index: Int, tolerancePx: Float = 28f) {
         val viewportBounds = compose.onNodeWithTag("lyrics-viewport").fetchSemanticsNode().boundsInRoot
         val lineBounds = compose.onNodeWithTag("lyrics-line-$index").fetchSemanticsNode().boundsInRoot
-        val viewportCenterY = (viewportBounds.top + viewportBounds.bottom) / 2f
+        val viewportCenterY = viewportBounds.top + viewportBounds.height * .36f
         val lineCenterY = (lineBounds.top + lineBounds.bottom) / 2f
         val delta = abs(lineCenterY - viewportCenterY)
         assertTrue(
@@ -116,6 +116,24 @@ class LyricsCenteringTest {
     }
 
     @Test
+    fun focusAnchorsMeasuredPreviousBlockAndHandlesSeek() {
+        var posMs by mutableLongStateOf(21_000L)
+        compose.setContent {
+            LayaTheme {
+                Box(Modifier.width(360.dp).height(640.dp)) {
+                    LyricsPage(song = testSong, lyrics = syncedLyrics(), currentPositionMs = posMs,
+                        onSeekTo = { posMs = it }, onAddLyricsClick = {}, onOffsetChange = {}, onMoreClick = {})
+                }
+            }
+        }
+        compose.waitUntil(4_000) { runCatching { assertLineTopNatural(4); true }.getOrDefault(false) }
+        compose.onNodeWithTag("lyrics-line-5").assertIsDisplayed()
+        compose.runOnIdle { posMs = 25_000L }
+        compose.waitUntil(4_000) { runCatching { assertLineTopNatural(5); true }.getOrDefault(false) }
+        compose.onNodeWithTag("lyrics-line-6").assertIsDisplayed()
+    }
+
+    @Test
     fun threePhaseAnchoringHandlesBeginningMiddleMultilineAndEndingWithoutManualTrigger() {
         var posMs by mutableLongStateOf(1_500L)
         val lyrics = syncedLyrics()
@@ -131,6 +149,7 @@ class LyricsCenteringTest {
                             onSeekTo = { posMs = it },
                             onAddLyricsClick = {},
                             onOffsetChange = {},
+                            progressive = false,
                             onMoreClick = {}
                         )
                     }
@@ -177,7 +196,8 @@ class LyricsCenteringTest {
                         onSeekTo = { posMs = it },
                         onAddLyricsClick = {},
                         onOffsetChange = {},
-                        onMoreClick = {}
+                        progressive = false,
+                            onMoreClick = {}
                     )
                 }
             }
@@ -247,7 +267,8 @@ class LyricsCenteringTest {
                         onSeekTo = { posMs = it },
                         onAddLyricsClick = {},
                         onOffsetChange = {},
-                        onMoreClick = {}
+                        progressive = false,
+                            onMoreClick = {}
                     )
                 }
             }
@@ -288,7 +309,8 @@ class LyricsCenteringTest {
                         onSeekTo = { posMs = it },
                         onAddLyricsClick = {},
                         onOffsetChange = {},
-                        onMoreClick = {}
+                        progressive = false,
+                            onMoreClick = {}
                     )
                 }
             }

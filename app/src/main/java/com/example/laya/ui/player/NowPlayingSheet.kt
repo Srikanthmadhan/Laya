@@ -2,9 +2,17 @@ package com.example.laya.ui.player
 
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.Transition
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.animateDp
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,7 +37,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.navigationBarsPadding
 import com.example.laya.ui.theme.LocalThemeConfig
-import com.example.laya.ui.theme.ThemeMode
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import com.example.laya.playback.player.QueueEntryUi
@@ -60,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,21 +82,25 @@ import com.example.laya.ui.common.SongInfoDialog
 import com.example.laya.ui.lyrics.LyricsPage
 import com.example.laya.ui.queue.QueuePage
 import androidx.compose.ui.semantics.Role
-import com.example.laya.ui.theme.HarmonyAccentScope
-import com.example.laya.ui.theme.harmonyAccent
 import kotlinx.coroutines.launch
 
 private val NOW_PLAYING_PAGES = listOf(0, 1, 2)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun NowPlayingSheet(
+internal fun NowPlayingSheet(
     visible: Boolean,
     song: Song?,
     isPlaying: Boolean,
+    artworkPalette: ArtworkSurface,
+    playerTransition: Transition<Boolean>,
+    sharedPlayerScope: SharedTransitionScope,
     isBuffering: Boolean = false,
     onlineBitrate: Int? = null,
-    artworkTintEnabled: Boolean = true,
+    progressiveLyrics: Boolean = true,
+    depthBlur: Boolean = true,
+    lyricSize: Int = 24,
+    appearance: com.example.laya.data.local.preferences.AppPreferences = com.example.laya.data.local.preferences.AppPreferences(),
     bufferedPosition: kotlinx.coroutines.flow.StateFlow<Long>? = null,
     position: kotlinx.coroutines.flow.StateFlow<Long>,
     duration: kotlinx.coroutines.flow.StateFlow<Long>,
@@ -144,10 +156,15 @@ fun NowPlayingSheet(
     onRemoveBase: (Int) -> Unit,
     onRemoveQueueId: (String) -> Unit = {},
     onReorderQueue: (QueueOrigin, Int, Int) -> Unit = { _, _, _ -> },
+    onReorderIds: (String, String) -> Unit = { _, _ -> },
+    onMoveSelected: (Set<String>, Boolean) -> Unit = { _, _ -> },
+    onRemoveSelected: (Set<String>) -> Unit = {},
     onPlayNextSong: (Song) -> Unit = {},
     onAddToQueueSong: (Song) -> Unit = {},
     onGoToAlbum: (Song) -> Unit = {},
     onGoToArtist: (Song) -> Unit = {},
+    loadArtistCredits: suspend (Song) -> List<com.example.laya.data.remote.ArtistCredit> = { com.example.laya.data.remote.parsedArtistCredits(it) },
+    onOpenArtistCredit: suspend (Song, com.example.laya.data.remote.ArtistCredit) -> Boolean = { _, _ -> false },
     onClearQueue: () -> Unit,
     onSaveQueueAsPlaylist: () -> Unit,
     onTrackMoreClick: (Song) -> Unit,
@@ -160,19 +177,24 @@ fun NowPlayingSheet(
         onCollapse()
     }
 
-    AnimatedVisibility(
-        visible = visible && song != null,
-        enter = slideInVertically(initialOffsetY = { it }),
-        exit = slideOutVertically(targetOffsetY = { it })
+    playerTransition.AnimatedVisibility(
+        visible = { it }, enter = EnterTransition.None, exit = ExitTransition.None
     ) {
         if (song == null) return@AnimatedVisibility
+        val panel = with(sharedPlayerScope) { playerPanel(this@AnimatedVisibility) }
+        val cover = with(sharedPlayerScope) { playerCover(this@AnimatedVisibility, song.stableSongKey) }
 
+        val sheetCorners by transition.animateDp(label = "Player sheet corners") { state ->
+            if (state == EnterExitState.Visible) 0.dp else 16.dp
+        }
         val requestedPage = NOW_PLAYING_PAGES.indexOf(initialPage).coerceAtLeast(0)
         val pagerState = rememberPagerState(initialPage = requestedPage, pageCount = { NOW_PLAYING_PAGES.size })
         val scope = rememberCoroutineScope()
-        val accent = harmonyAccent(song.isOnline)
+        val mode = appearance.backgroundStyle
+        val palette = artworkPalette
+        val accent = PlayerColors.primary
         val view = LocalView.current
-        HarmonyAccentScope(online = song.isOnline) {
+        run {
 
         androidx.compose.runtime.LaunchedEffect(initialPage, visible) {
             if (visible && initialPage in 0..2) {
@@ -189,12 +211,37 @@ fun NowPlayingSheet(
         var showSongInfoDialog by remember { mutableStateOf(false) }
 
         val themeConfig = LocalThemeConfig.current
-        val backgroundColor = if (themeConfig.themeMode == ThemeMode.AMOLED) androidx.compose.ui.graphics.Color.Black else MaterialTheme.colorScheme.background
+        val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+        val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+        val context = view.context
+        val power = remember(context) { context.getSystemService(android.os.PowerManager::class.java) }
+        var savingPower by remember(power) { mutableStateOf(power?.isPowerSaveMode == true) }
+        androidx.compose.runtime.DisposableEffect(context, power, visible) {
+            if (!visible || power == null) return@DisposableEffect onDispose {}
+            savingPower = power.isPowerSaveMode
+            val receiver = object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+                    savingPower = power.isPowerSaveMode
+                }
+            }
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                android.content.IntentFilter(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            onDispose { runCatching { context.unregisterReceiver(receiver) } }
+        }
+        val decorative = visible && foreground && !savingPower && !themeConfig.reducedMotion &&
+            !appearance.effectsDisabled && android.animation.ValueAnimator.areAnimatorsEnabled()
+        PlayerTheme(reducedMotion = !decorative) {
 
         Box(
             modifier = Modifier
+                .then(panel)
                 .fillMaxSize()
-                .background(backgroundColor)
+                .testTag("full-player")
+                .clip(RoundedCornerShape(sheetCorners))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
@@ -202,6 +249,11 @@ fun NowPlayingSheet(
                     // Consume all touch events so nothing reaches underlying screen
                 }
         ) {
+            if (mode != "AMOLED Black" && decorative) {
+                androidx.compose.animation.Crossfade(palette, animationSpec = androidx.compose.animation.core.tween(250), label = "Artwork") {
+                    AmbientLayer(mode, it)
+                }
+            } else AmbientLayer(mode, palette)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -242,7 +294,7 @@ fun NowPlayingSheet(
                                     text = title,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                    color = if (selected) accent else PlayerColors.secondary,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
                                         .clickable(role = Role.Tab) {
@@ -279,9 +331,12 @@ fun NowPlayingSheet(
                     when (NOW_PLAYING_PAGES.getOrNull(page)) {
                         0 -> PlayerPage(
                             song = song,
+                            appearance = appearance,
+                            playerAccent = accent,
+                            pageVisible = pagerState.currentPage == page && visible && !sharedPlayerScope.isTransitionActive,
+                            sharedArtworkModifier = if (pagerState.currentPage == page) cover else Modifier,
                             isBuffering = isBuffering,
                             onlineBitrate = onlineBitrate,
-                            artworkTintEnabled = artworkTintEnabled,
                             bufferedPosition = bufferedPosition,
                             isPlaying = isPlaying,
                             currentPositionMs = 0L,
@@ -304,7 +359,8 @@ fun NowPlayingSheet(
                             onQueueClick = {
                                 scope.launch { pagerState.animateScrollToPage(NOW_PLAYING_PAGES.lastIndex) }
                             },
-                            onGoToArtist = { onGoToArtist(song) },
+                            loadArtistCredits = loadArtistCredits,
+                            onOpenArtistCredit = onOpenArtistCredit,
                             downloadStatus = downloadStatus,
                             downloadProgress = downloadProgress,
                             onDownloadAction = onDownloadAction?.let { handler -> { handler(song) } },
@@ -320,6 +376,12 @@ fun NowPlayingSheet(
                                 lyrics = lyrics,
                                 fetchStatus = lyricsFetchStatus,
                                 currentPositionMs = livePosMs,
+                                depthBlur = depthBlur && !appearance.effectsDisabled,
+                                activeScaling = appearance.activeScaling && !appearance.effectsDisabled,
+                                lyricSize = lyricSize,
+                                progressive = progressiveLyrics,
+                                focusAppearance = appearance.focusAppearance,
+                                glowColor = palette.glow,
                                 onSeekTo = onSeekTo,
                                 onAddLyricsClick = onAddLyricsClick,
                                 onSearchLyricsClick = onSearchLyricsClick,
@@ -331,6 +393,7 @@ fun NowPlayingSheet(
 
                         2 -> QueuePage(
                             currentSong = song,
+                            currentArtworkModifier = if (pagerState.currentPage == page) cover else Modifier,
                             isPlaying = isPlaying,
                             userQueueEntries = userQueueEntries,
                             contextQueueEntries = contextQueueEntries,
@@ -341,6 +404,9 @@ fun NowPlayingSheet(
                             onJumpTo = onJumpToQueueId,
                             onRemove = onRemoveQueueId,
                             onReorder = onReorderQueue,
+                            onReorderIds = onReorderIds,
+                            onMoveSelected = onMoveSelected,
+                            onRemoveSelected = onRemoveSelected,
                             onClearQueue = onClearQueue,
                             onToggleAutoplay = onToggleAutoplay,
                             onRefreshRecommendations = onRefreshRecommendations.takeIf { repeatMode == RepeatMode.OFF },
@@ -634,6 +700,7 @@ fun NowPlayingSheet(
         }
         }
     }
+        }
 }
 
 @Composable
@@ -646,4 +713,15 @@ fun OptionDialogRow(label: String, onClick: () -> Unit) {
     ) {
         Text(text = label, style = MaterialTheme.typography.bodyLarge)
     }
+}
+
+
+@Composable
+internal fun AmbientLayer(mode: String, palette: ArtworkSurface) {
+    val background = when (mode) {
+        "AMOLED Black" -> Modifier.background(Color.Black)
+        "Solid Artwork Color" -> Modifier.background(palette.field)
+        else -> Modifier.background(palette.background)
+    }
+    Box(Modifier.fillMaxSize().then(background))
 }

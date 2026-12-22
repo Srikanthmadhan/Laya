@@ -68,6 +68,13 @@ class EqualizerManager @Inject constructor(
         release()
         if (audioSessionId <= 0) return
         _session.value = audioSessionId
+        val equalizerSupported = try {
+            android.media.audiofx.AudioEffect.queryEffects()
+                ?.any { it.type == android.media.audiofx.AudioEffect.EFFECT_TYPE_EQUALIZER } == true
+        } catch (_: Throwable) {
+            false
+        }
+        if (!equalizerSupported) return
 
         try {
             val eq = Equalizer(0, audioSessionId)

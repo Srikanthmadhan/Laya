@@ -63,18 +63,12 @@ internal fun ResultHeading(title: String, count: Int, hasMore: Boolean = false, 
 }
 
 @Composable
-internal fun OnlineTrackRail(title: String, songs: List<Song>, play: (Song) -> Unit) {
+internal fun OnlineTrackRail(title: String, songs: List<Song>, play: (Song) -> Unit, openAlbum: (Song) -> Unit, more: (Song) -> Unit) {
     Column {
         Text(title, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp), style = MaterialTheme.typography.headlineSmall)
         LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(songs, key = Song::stableSongKey) { song ->
-                Column(Modifier.width(126.dp).clip(RoundedCornerShape(12.dp)).clickable { play(song) }) {
-                    ArtworkImage(song.artworkUri, size = 126.dp, shape = RoundedCornerShape(10.dp))
-                    Text(song.title, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(song.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                com.example.laya.ui.common.RecommendationSongCard(song, openAlbum, play, more)
             }
         }
     }
@@ -131,14 +125,14 @@ internal fun SelectableOnlineTrack(
 }
 
 @Composable
-internal fun PlaylistMosaic(artwork: String?, songs: List<Song>, size: Dp) {
+internal fun PlaylistMosaic(artwork: String?, songs: List<Song>, size: Dp, fit: Boolean = false) {
     val images = songs.mapNotNull(Song::artworkUri).distinct().take(4)
     if (artwork != null || images.size < 4) {
-        ArtworkImage(artwork ?: images.firstOrNull(), size = size, shape = RoundedCornerShape(14.dp))
+        ArtworkImage(artwork ?: images.firstOrNull(), size = size, shape = RoundedCornerShape(14.dp), contentScale = if (fit) androidx.compose.ui.layout.ContentScale.Fit else androidx.compose.ui.layout.ContentScale.Crop, showPlaceholder = fit)
     } else {
         Column(Modifier.size(size).clip(RoundedCornerShape(14.dp))) {
             images.chunked(2).forEach { pair ->
-                Row { pair.forEach { ArtworkImage(it, size = size / 2, shape = RoundedCornerShape(0.dp)) } }
+                Row { pair.forEach { ArtworkImage(it, size = size / 2, shape = RoundedCornerShape(0.dp), showPlaceholder = fit) } }
             }
         }
     }

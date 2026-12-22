@@ -8,10 +8,13 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -88,8 +91,69 @@ class HarmonyNavigationUiTest {
         compose.onNodeWithTag("home-source-OFFLINE").performClick()
         capture("offline-home")
         compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithText("Audio & Playback").performClick()
+        compose.onNode(hasScrollToNodeAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("Sound Studio"))
         compose.onNodeWithText("Sound Studio").performClick()
         compose.onNodeWithText("Audio effects").assertIsDisplayed()
+    }
+
+    @Test
+    fun onlineSectionsReturnToForYouTwentyCyclesWithoutCrash() {
+        val onlineHome = compose.onNodeWithTag("home-source-ONLINE")
+        onlineHome.performClick()
+        onlineHome.assertIsSelected()
+
+        val onlineSectionTab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab) and
+            hasAnyAncestor(hasTestTag("main-bottom-navigation")).not()
+        val destinations = listOf("Search", "Library", "Playlists")
+        repeat(20) { cycle ->
+            val target = destinations[cycle % destinations.size]
+            compose.onNode(onlineSectionTab and hasText(target)).performClick()
+            compose.waitForIdle()
+            if (target == "Playlists") {
+                compose.onNodeWithText("Import from Spotify").assertIsDisplayed()
+            }
+            compose.onNode(onlineSectionTab and hasText("For you")).performClick()
+            compose.waitForIdle()
+            compose.onNode(onlineSectionTab and hasText("For you")).assertIsSelected()
+            compose.onNodeWithText("Favourites").assertIsDisplayed()
+        }
+
+        // Verify Offline <-> Online mode switch back to For you remains healthy
+        compose.onNodeWithTag("home-source-OFFLINE").performClick()
+        compose.waitForIdle()
+        onlineHome.performClick()
+        compose.waitForIdle()
+        compose.onNode(onlineSectionTab and hasText("For you")).assertIsSelected()
+    }
+
+    @Test
+    fun rootTabsResetNestedHomeAndPreserveSearchQuery() {
+        val home = compose.onNode(tab and hasText("Home"))
+        val search = compose.onNode(tab and hasText("Search"))
+        home.performClick()
+        val offline = compose.onNodeWithTag("home-source-OFFLINE")
+        val online = compose.onNodeWithTag("home-source-ONLINE")
+        val wasOnline = online.fetchSemanticsNode().config[SemanticsProperties.Selected]
+        try {
+            online.performClick()
+            val section = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab) and
+                hasAnyAncestor(hasTestTag("main-bottom-navigation")).not()
+            compose.onNode(section and hasText("Playlists")).performClick()
+            home.performClick()
+            compose.onNode(section and hasText("For you")).assertIsSelected()
+            online.assertIsSelected()
+            search.performClick()
+            compose.onNode(hasSetTextAction()).performTextReplacement("Laya verification")
+            home.performClick()
+            search.performClick()
+            compose.onNode(hasSetTextAction()).assertTextContains("Laya verification")
+            search.performClick()
+            compose.onNode(hasSetTextAction()).assertTextContains("Laya verification")
+        } finally {
+            home.performClick()
+            if (wasOnline) online.performClick() else offline.performClick()
+        }
     }
 
     private fun capture(name: String) {

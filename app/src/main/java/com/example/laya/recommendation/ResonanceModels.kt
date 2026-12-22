@@ -70,6 +70,29 @@ data class ResonanceTrack(
     }
 }
 
+enum class RecommendationObjective {
+    AUTOPLAY, FOR_YOU, DAILY_MIX, DISCOVER, RADIO, REDISCOVER
+}
+
+data class RecommendationWeights(
+    val graph: Float = .30f,
+    val session: Float = .25f,
+    val taste: Float = .15f,
+    val discovery: Float = .20f,
+    val context: Float = .10f
+) {
+    companion object {
+        fun forObjective(objective: RecommendationObjective): RecommendationWeights = when (objective) {
+            RecommendationObjective.AUTOPLAY, RecommendationObjective.RADIO -> RecommendationWeights()
+            RecommendationObjective.FOR_YOU, RecommendationObjective.DAILY_MIX -> RecommendationWeights(.30f, .15f, .30f, .15f, .10f)
+            RecommendationObjective.DISCOVER -> RecommendationWeights(.30f, .15f, .15f, .30f, .10f)
+            RecommendationObjective.REDISCOVER -> RecommendationWeights(.25f, .10f, .40f, .10f, .15f)
+        }
+    }
+}
+
+data class RecommendationExposure(val count: Int, val lastAtMs: Long)
+
 data class ResonanceSignalBreakdown(
     val taste: Float,
     val session: Float,
@@ -100,7 +123,7 @@ data class ResonanceShelf(
 )
 
 object ResonanceRewardCalculator {
-    const val POLICY_VERSION = "resonance-linucb-v1"
+    const val POLICY_VERSION = "resonance-graph-v2"
 
     fun computeReward(
         activePlaybackMs: Long,

@@ -1,6 +1,11 @@
 package com.example.laya.ui.settings
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,18 +26,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.laya.BuildConfig
+import com.example.laya.installedAppVersion
 import com.example.laya.R
 
 @Composable
 fun AboutDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val version = remember(context) { installedAppVersion(context) }
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
         title = null,
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -52,7 +59,7 @@ fun AboutDialog(onDismiss: () -> Unit) {
                     letterSpacing = 2.sp
                 )
                 Text(
-                    text = "Version ${BuildConfig.VERSION_NAME}",
+                    text = "Version ${version.name} (${version.code})",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -70,6 +77,27 @@ fun AboutDialog(onDismiss: () -> Unit) {
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                 )
+                Spacer(Modifier.height(20.dp))
+                Text("What's New in ${version.name}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                listOf(
+                    "Immersive online and offline playlist layouts with artwork and collapsing headers.",
+                    "Synced LRCLIB priority, alternative lyric previews and protected manual selections.",
+                    "Software Update checks public GitHub releases and verifies APK integrity before Android installation.",
+                    "Unified Insights with source-stacked activity, expandable rankings and analytics exports.",
+                    "Laya Memories calendar and Rewind cards with PNG export.",
+                    "Measured Focus lyric anchoring and individual opacity and blur preferences.",
+                    "Classic lyrics with a clear relative opacity hierarchy.",
+                    "Refined wavy progress with independent played, buffered and remaining segments.",
+                    "Categorized Settings with individual control search.",
+                    "Improved artist profile navigation and player expansion and collapse transitions.",
+                    "Swipe actions for Play Next and Add to Queue, and the alphabetical fast-scroll rail.",
+                    "Consistent player foreground colors and corrected screen top spacing.",
+                    "Playback analytics accuracy and preserving database migration improvements."
+                ).forEach { note ->
+                    Text("\u2022 $note", style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(5.dp))
+                }
             }
         },
         confirmButton = {

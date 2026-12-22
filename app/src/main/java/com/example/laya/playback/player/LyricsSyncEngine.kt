@@ -1,6 +1,7 @@
 package com.example.laya.playback.player
 
 import com.example.laya.domain.model.Lyrics
+import com.example.laya.domain.model.LyricsLine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,24 +27,7 @@ class LyricsSyncEngine @Inject constructor() {
      */
     fun findLineAtPosition(positionMs: Long): String? {
         val lines = currentLyrics?.lines ?: return null
-        if (lines.isEmpty()) return null
-
-        var low = 0
-        var high = lines.size - 1
-        var resultIndex = -1
-
-        while (low <= high) {
-            val mid = (low + high).ushr(1)
-            val line = lines[mid]
-            if (line.startMs <= positionMs) {
-                resultIndex = mid
-                low = mid + 1
-            } else {
-                high = mid - 1
-            }
-        }
-
-        return if (resultIndex in lines.indices) lines[resultIndex].text else null
+        return lines.getOrNull(findActiveLyricIndex(lines, positionMs))?.text
     }
 
     fun updatePosition(positionMs: Long) {
@@ -52,4 +36,25 @@ class LyricsSyncEngine @Inject constructor() {
             _currentLine.value = line
         }
     }
+}
+
+/**
+ * Binary-searches sorted lyric lines for the active index at [effectiveTimeMs],
+ * returning -1 when no line has started yet or [lines] is empty.
+ */
+internal fun findActiveLyricIndex(lines: List<LyricsLine>, effectiveTimeMs: Long): Int {
+    if (lines.isEmpty() || effectiveTimeMs < lines[0].startMs) return -1
+    var low = 0
+    var high = lines.lastIndex
+    var result = -1
+    while (low <= high) {
+        val mid = (low + high).ushr(1)
+        if (lines[mid].startMs <= effectiveTimeMs) {
+            result = mid
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    return result
 }

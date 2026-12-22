@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -67,7 +68,7 @@ class LyricsRepository @Inject constructor(
     fun getLyricsFlow(songKey: String): Flow<Lyrics?> =
         lyricsDao.getLyricsFlow(songKey).map { entity ->
             entity?.takeUnless { it.source == SOURCE_LRCLIB_MISS }?.let { toDomain(it) }
-        }
+        }.flowOn(Dispatchers.IO)
 
     suspend fun getLyrics(songKey: String): Lyrics? = withContext(Dispatchers.IO) {
         lyricsDao.getLyrics(songKey)?.takeUnless { it.source == SOURCE_LRCLIB_MISS }?.let { toDomain(it) }
@@ -98,7 +99,7 @@ class LyricsRepository @Inject constructor(
             songKey = songKey,
             rawText = rawText,
             isSynced = parsed.isSynced,
-            offsetMs = manualOffsetMs.takeIf { it != 0L } ?: parsed.offsetMs,
+            offsetMs = manualOffsetMs,
             parsedJson = linesJson,
             lastUpdated = System.currentTimeMillis(),
             source = source,
@@ -107,7 +108,7 @@ class LyricsRepository @Inject constructor(
             matchedTrackName = matchedTrackName,
             matchedArtistName = matchedArtistName
         )
-        lyricsDao.insertLyrics(entity)
+        if (source == SOURCE_MANUAL) lyricsDao.insertLyrics(entity) else lyricsDao.insertAutomaticLyrics(entity)
     }
 
     suspend fun updateOffset(songKey: String, offsetMs: Long) = withContext(Dispatchers.IO) {
@@ -150,7 +151,11 @@ class LyricsRepository @Inject constructor(
                 if (!forceRefresh) {
                     when (existing.source) {
                         SOURCE_LRCLIB_INSTRUMENTAL -> return@withContext LyricsFetchStatus.Instrumental
-                        SOURCE_LRCLIB, SOURCE_EMBEDDED -> return@withContext LyricsFetchStatus.Ready
+                        SOURCE_EMBEDDED -> return@withContext LyricsFetchStatus.Ready
+                        SOURCE_LRCLIB -> {
+                            val age = System.currentTimeMillis() - existing.cachedAtMs
+                            if (existing.isSynced || age in 0L until MISS_TTL_MS || !allowOnlineFetch) return@withContext LyricsFetchStatus.Ready
+                        }
                         SOURCE_LRCLIB_MISS -> {
                             val age = System.currentTimeMillis() - existing.cachedAtMs
                             if (age in 0L until MISS_TTL_MS) return@withContext LyricsFetchStatus.NotFound
@@ -210,10 +215,7 @@ class LyricsRepository @Inject constructor(
         }
 
     suspend fun applyLrcLibRecord(songKey: String, record: LrcLibRecord) = withContext(Dispatchers.IO) {
-        val current = lyricsDao.getLyrics(songKey)
-        // Never overwrite manual user lyrics unless explicitly cleared
-        if (current?.source == SOURCE_MANUAL) return@withContext
-        persistRecord(songKey, record)
+        persistRecord(songKey, record, manual = true)
     }
 
     private suspend fun fetchAndCache(song: Song): LyricsFetchStatus {
@@ -226,11 +228,15 @@ class LyricsRepository @Inject constructor(
             albumName = song.album.takeIf { it.isNotBlank() && !it.equals("Unknown Album", true) },
             durationSec = durationSec
         )
+        var exactFallback: LrcLibRecord? = null
         when (exact) {
             is LrcLibLookupResult.Match -> {
                 val latest = lyricsDao.getLyrics(song.stableSongKey)
                 if (latest?.source == SOURCE_MANUAL) return LyricsFetchStatus.Ready
-                return persistRecord(song.stableSongKey, exact.record)
+                if (LyricsMatcher.scoreCandidate(song, exact.record) != null) {
+                    if (LyricsMatcher.hasValidSync(exact.record)) return persistRecord(song.stableSongKey, exact.record)
+                    exactFallback = exact.record
+                }
             }
             is LrcLibLookupResult.RateLimited -> return LyricsFetchStatus.RateLimited(exact.retryAfterMs)
             is LrcLibLookupResult.Offline -> return LyricsFetchStatus.Offline
@@ -242,7 +248,7 @@ class LyricsRepository @Inject constructor(
         val search = lrcLib.search(trackName = song.title, artistName = primaryArtist)
         return when (search) {
             is LrcLibLookupResult.Candidates -> {
-                val best = LyricsMatcher.selectBest(song, search.records)
+                val best = LyricsMatcher.selectBest(song, search.records + listOfNotNull(exactFallback))
                 if (best != null) {
                     val latest = lyricsDao.getLyrics(song.stableSongKey)
                     if (latest?.source == SOURCE_MANUAL) return LyricsFetchStatus.Ready
@@ -253,19 +259,20 @@ class LyricsRepository @Inject constructor(
                 }
             }
             is LrcLibLookupResult.NotFound -> {
+                exactFallback?.let { return persistRecord(song.stableSongKey, it) }
                 cacheMiss(song.stableSongKey)
                 LyricsFetchStatus.NotFound
             }
-            is LrcLibLookupResult.RateLimited -> LyricsFetchStatus.RateLimited(search.retryAfterMs)
-            is LrcLibLookupResult.Offline -> LyricsFetchStatus.Offline
-            is LrcLibLookupResult.Timeout -> LyricsFetchStatus.Timeout
-            is LrcLibLookupResult.Malformed -> LyricsFetchStatus.Malformed
-            is LrcLibLookupResult.Match -> persistRecord(song.stableSongKey, search.record)
+            is LrcLibLookupResult.RateLimited -> exactFallback?.let { persistRecord(song.stableSongKey, it) } ?: LyricsFetchStatus.RateLimited(search.retryAfterMs)
+            is LrcLibLookupResult.Offline -> exactFallback?.let { persistRecord(song.stableSongKey, it) } ?: LyricsFetchStatus.Offline
+            is LrcLibLookupResult.Timeout -> exactFallback?.let { persistRecord(song.stableSongKey, it) } ?: LyricsFetchStatus.Timeout
+            is LrcLibLookupResult.Malformed -> exactFallback?.let { persistRecord(song.stableSongKey, it) } ?: LyricsFetchStatus.Malformed
+            is LrcLibLookupResult.Match -> LyricsMatcher.selectBest(song, listOfNotNull(search.record, exactFallback))?.let { persistRecord(song.stableSongKey, it) } ?: LyricsFetchStatus.NotFound
         }
     }
 
-    private suspend fun persistRecord(songKey: String, record: LrcLibRecord): LyricsFetchStatus {
-        val synced = record.syncedLyrics?.takeIf { it.isNotBlank() }
+    private suspend fun persistRecord(songKey: String, record: LrcLibRecord, manual: Boolean = false): LyricsFetchStatus {
+        val synced = record.syncedLyrics?.takeIf { LyricsMatcher.hasValidSync(record) }
         val plain = record.plainLyrics?.takeIf { it.isNotBlank() }
         val trackName = record.trackName ?: record.name.orEmpty()
         val artistName = record.artistName.orEmpty()
@@ -274,7 +281,7 @@ class LyricsRepository @Inject constructor(
                 songKey = songKey,
                 rawText = "",
                 isLrc = false,
-                source = SOURCE_LRCLIB_INSTRUMENTAL,
+                source = if (manual) SOURCE_MANUAL else SOURCE_LRCLIB_INSTRUMENTAL,
                 isInstrumental = true,
                 matchedTrackName = trackName,
                 matchedArtistName = artistName
@@ -290,7 +297,7 @@ class LyricsRepository @Inject constructor(
             songKey = songKey,
             rawText = content,
             isLrc = synced != null,
-            source = SOURCE_LRCLIB,
+            source = if (manual) SOURCE_MANUAL else SOURCE_LRCLIB,
             isInstrumental = false,
             matchedTrackName = trackName,
             matchedArtistName = artistName
@@ -300,8 +307,8 @@ class LyricsRepository @Inject constructor(
 
     private suspend fun cacheMiss(songKey: String) {
         val existing = lyricsDao.getLyrics(songKey)
-        if (existing?.source == SOURCE_MANUAL) return
-        lyricsDao.insertLyrics(
+        if (existing?.source == SOURCE_MANUAL || existing?.rawText?.isNotBlank() == true) return
+        lyricsDao.insertAutomaticLyrics(
             LyricsEntity(
                 songKey = songKey,
                 rawText = "",
@@ -317,7 +324,9 @@ class LyricsRepository @Inject constructor(
     }
 
     private fun toDomain(entity: LyricsEntity): Lyrics {
-        val lines = runCatching {
+        val lines = if (entity.rawText.isNotBlank()) {
+            LyricsParser.parse(entity.songKey, entity.rawText, entity.isSynced).lines
+        } else runCatching {
             json.decodeFromString<List<SerializableLyricsLine>>(entity.parsedJson).map { sLine ->
                 LyricsLine(
                     startMs = sLine.startMs,
